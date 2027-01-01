@@ -102,7 +102,7 @@ fn public_summary(text: &str) -> Option<String> {
         return None;
     }
     let end = line.find(". ").map_or(line.len(), |i| i + 1);
-    (end <= 260).then(|| line[..end].to_owned())
+    (end <= 260).then(|| polish(&line[..end]).into_owned())
 }
 
 pub fn capture(result: &Value) {
@@ -361,7 +361,7 @@ impl Bot {
                             && text.len() < 3000
                             && last.elapsed().as_millis() >= 1400
                         {
-                            updates = self.partial(&text, false).await.is_ok();
+                            updates = self.partial(&polish(&text), false).await.is_ok();
                             last = std::time::Instant::now();
                         }
                     }
@@ -507,4 +507,153 @@ pub fn visible_urls(text: &str) -> String {
         result.push_str(rest)
     }
     result
+}
+
+// Preserve code and pasted URLs when adjusting Slack prose.
+pub fn polish(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('—') {
+        return text.into();
+    }
+    prose(text, |part| {
+        part.replace(" — ", ", ")
+            .replace("— ", ", ")
+            .replace(" —", ", ")
+            .replace('—', ", ")
+    })
+    .into()
+}
+
+fn prose(text: &str, mut edit: impl FnMut(&str) -> String) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let i = [rest.find('`'), rest.find("https://"), rest.find("http://")]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(rest.len());
+        result.push_str(&edit(&rest[..i]));
+        rest = &rest[i..];
+        if rest.is_empty() {
+            break;
+        }
+        let end = if rest.starts_with('`') {
+            let n = rest.bytes().take_while(|b| *b == b'`').count();
+            rest[n..].find(&rest[..n]).map_or(rest.len(), |j| j + 2 * n)
+        } else {
+            rest.find(char::is_whitespace).unwrap_or(rest.len())
+        };
+        result.push_str(&rest[..end]);
+        rest = &rest[end..];
+    }
+    result
+}
+
+// Resolve references only against links built from Slack response timestamps.
+// Number-only citations from older recaps move to a single compact source line.
+pub fn slack_citations(text: &str, sources: &[String], raw: bool) -> String {
+    if sources.is_empty() {
+        return text.into();
+    }
+    let mut used = Vec::new();
+    let mut footer = Vec::new();
+    let mut body = prose(text, |mut rest| {
+        let mut out = String::new();
+        while let Some((head, tail)) = rest.split_once('[') {
+            out.push_str(head);
+            rest = tail;
+            let Some((marker, after)) = tail.split_once(']') else {
+                out.push('[');
+                break;
+            };
+            let Ok(n) = marker.parse::<usize>() else {
+                out.push('[');
+                continue;
+            };
+            if after.starts_with('(') {
+                out.push('[');
+                continue;
+            }
+            rest = after;
+            let link = n.checked_sub(1).and_then(|index| sources.get(index));
+            let label = out
+                .strip_suffix(']')
+                .and_then(|v| v.rsplit_once('['))
+                .filter(|(_, v)| {
+                    !v.is_empty()
+                        && !v.contains([']', '\n'])
+                        && !v.to_lowercase().starts_with("source ")
+                });
+            let fresh = link.filter(|url| !used.contains(url) && !text.contains(*url));
+            if let Some((prefix, label)) = label {
+                if let Some(url) = fresh
+                    && !raw
+                {
+                    used.push(url);
+                    out.push_str(&format!("({url})"));
+                    continue;
+                }
+                out = format!("{prefix}{label}");
+            } else if out.ends_with(' ')
+                && (rest.is_empty() || rest.starts_with([' ', '.', ',', '!', '?', ']', '[', '\n']))
+            {
+                out.pop();
+            }
+            if let Some(url) = fresh {
+                used.push(url);
+                footer.push(url);
+            }
+        }
+        out.push_str(rest);
+        out
+    });
+    if !footer.is_empty() {
+        body = body.trim_end().to_owned();
+        body.push_str("\n\n");
+        if raw {
+            body.push_str(
+                &footer
+                    .into_iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        } else if footer.len() == 1 {
+            body.push_str(&format!("[view in Slack]({})", footer[0]))
+        } else {
+            body.push_str("Slack · ");
+            body.push_str(
+                &footer
+                    .iter()
+                    .enumerate()
+                    .map(|(i, url)| format!("[{}]({url})", i + 1))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            );
+        }
+    }
+    body
+}
+
+#[test]
+fn slack_links_stay_readable_and_leave_code_alone() {
+    assert_eq!(polish("yep—look — here `a—b`"), "yep, look, here `a—b`");
+    let src = ["https://a".into(), "https://b".into()];
+    assert_eq!(
+        slack_citations("hit [88 tokens/s][2]. [first post][1]", &src, false),
+        "hit [88 tokens/s](https://b). [first post](https://a)"
+    );
+    assert_eq!(
+        slack_citations("yep [2][1]. again [1] [9].", &src, false),
+        "yep. again.\n\nSlack · [1](https://b) · [2](https://a)"
+    );
+    assert_eq!(
+        slack_citations("see [Friday][1] and `arr[2]`", &src, true),
+        "see Friday and `arr[2]`\n\nhttps://a"
+    );
+    assert_eq!(
+        prose("hi—there `a—b` https://a/— \n```\na—b\n```", |x| x
+            .replace('—', ", ")),
+        "hi, there `a—b` https://a/— \n```\na—b\n```"
+    );
 }

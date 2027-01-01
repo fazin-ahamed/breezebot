@@ -425,6 +425,12 @@ impl Bot {
         } else {
             text
         };
+        let polished = if format_reply {
+            stream::polish(value)
+        } else {
+            value.into()
+        };
+        let value = polished.as_ref();
         if format_reply {
             blocks.push(stream::markdown(value));
         } else {
@@ -1199,12 +1205,17 @@ impl Bot {
         let resource = !channel.starts_with('D') && calls::channel_resource(&lower).is_some();
         let scope = format!("input:channels:{channel}:{thread}:{user}");
         let mut targets = thread::targets(prompt, &self.workspace);
+        let previous = self.db.get(&scope)?;
+        let pings = thread::own_mentions(&lower)
+            || previous["pings"] == true && thread::location_correction(&lower);
         if !resource
             && targets.is_empty()
             && !prompt.contains("<#")
             && !prompt.contains("/archives/")
         {
-            if !channel.starts_with('D')
+            if pings && !channel.starts_with('D') {
+                targets.push((channel.to_owned(), Vec::new()));
+            } else if !channel.starts_with('D')
                 && cmd != "!here"
                 && lower.contains("this channel")
                 && [
@@ -1222,7 +1233,7 @@ impl Bot {
             {
                 targets.push((channel.to_owned(), Vec::new()));
             } else if thread::channel_followup(&lower) {
-                targets = serde_json::from_value(self.db.get(&scope)?).unwrap_or_default();
+                targets = serde_json::from_value(previous["targets"].clone()).unwrap_or_default();
             }
         }
         if !targets.is_empty()
@@ -1241,7 +1252,9 @@ impl Bot {
                     .await;
             }
             control::RUN.with(|r| r.stream.lock().unwrap().event_ts = Some(event_ts.into()));
-            let result = self.read_channels(user, channel, &targets, prompt).await;
+            let result = self
+                .read_channels(user, channel, &targets, prompt, pings)
+                .await;
             if self.cancelled() || self.db.get(&watch)?["generation"] != before["generation"] {
                 if control::stream_ts().is_some() {
                     self.post(channel, thread, "Stopped.", vec![]).await?;
@@ -1251,7 +1264,8 @@ impl Bot {
             match result {
                 Ok(answer) => {
                     self.deliver(channel, thread, &answer, vec![], true).await?;
-                    self.db.put(&scope, &json!(targets), 1800)?;
+                    self.db
+                        .put(&scope, &json!({"targets":targets,"pings":pings}), 1800)?;
                     self.db.take(&format!("last:{history}"))?;
                 }
                 Err(e) => {
@@ -1264,7 +1278,7 @@ impl Bot {
             }
             return Ok(());
         }
-        if (!implicit || continuing) && !self.db.get(&scope)?.is_null() {
+        if (!implicit || continuing) && !previous.is_null() {
             // Close a research selection when this member switches tasks.
             self.db.take(&scope)?;
         }
@@ -2599,13 +2613,7 @@ mkdir -p "$HOME/{dir}" && cd "$HOME/{dir}" || exit 1
             )?;
             buttons.push(button("download_snippet", "Save code as file", &nonce));
         }
-        let mut result = result;
-        for (index, url) in sources.iter().enumerate() {
-            let n = index + 1;
-            if result.contains(&format!("[{n}]")) && !result.contains(url) {
-                result.push_str(&format!("\n[{n}] {url}"));
-            }
-        }
+        let mut result = stream::slack_citations(&result, &sources, raw_links);
         if raw_links {
             result = stream::visible_urls(&result);
         }

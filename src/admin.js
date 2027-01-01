@@ -1,11 +1,21 @@
 'use strict'
 const $=s=>document.querySelector(s)
+function theme(dark){
+ document.documentElement.dataset.theme=dark?'dark':'light'
+ $('#theme').title=dark?'Use light theme':'Use dark theme'
+ $('#theme').setAttribute('aria-label',$('#theme').title)
+ $('#theme').innerHTML=icon(dark?'sun':'moon')
+}
 const tabs=[...document.querySelectorAll('nav button')]
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")
 const date=t=>new Date(t*1000).toISOString().slice(0,19).replace('T',' ')
 const num=x=>(x||0).toLocaleString('en-US')
 const money=x=>'$'+((x||0)/1e6).toFixed(2)
 const paths={
+ moon:'M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z',
+ sun:'M12 7a5 5 0 1 1 0 10 5 5 0 1 1 0-10M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M20 4l-1.5 1.5m-13 13L4 20',
+ lock:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 5v2',
+ coins:'M3 7a9 4 0 1 0 18 0 9 4 0 1 0-18 0M3 7v10a9 4 0 0 0 18 0V7M3 12a9 4 0 0 0 18 0',
  exit:'M10 4H4v16h6M9 12h12m-5-5 5 5-5 5',
  pause:'M8 5v14m8-14v14',play:'M6 4v16l13-8z',
  refresh:'M3 5v5h5m13 9v-5h-5M4 10a8 8 0 0 1 14-4l2 2M4 16l2 2a8 8 0 0 0 14-4',
@@ -37,7 +47,29 @@ let tab=0,state,busy=false,metric=0,timer
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
 const names=tabs.map(b=>b.textContent)
 const dayName=day=>new Date(day*86400000).toLocaleDateString('en-US',{timeZone:'UTC',month:'short',day:'numeric'})
-const modes=['Total','Input','Output']
+const modes=['Total','Input','Output','Cached']
+let selectedDay=null
+let dark=matchMedia('(prefers-color-scheme: dark)').matches
+try{dark=(localStorage.getItem('breezy-theme')|| (dark?'dark':'light'))==='dark'}catch{}
+theme(dark)
+$('#theme').onclick=()=>{
+ dark=!dark
+ theme(dark)
+ try{localStorage.setItem('breezy-theme',dark?'dark':'light')}catch{}
+}
+document.querySelectorAll('[data-go]').forEach((button,i)=>{
+ button.insertAdjacentHTML('afterbegin',icon(['activity','lock','coins'][i]))
+ button.onclick=e=>{
+  navigate(Number(button.dataset.go),!e.detail)
+  reveal(['#live','#access','#costs'][i])
+ }
+})
+function reveal(id){
+ const target=$(id)
+ target.tabIndex=-1
+ target.focus({preventScroll:true})
+ target.scrollIntoView({block:'start',behavior:reduced.matches?'instant':'smooth'})
+}
 const nav=$('nav'),panel=$('#panel'),dialog=$('dialog')
 $('#logout').innerHTML=icon('exit')
 $('#refresh').innerHTML=icon('refresh')
@@ -62,14 +94,22 @@ function plot(){
  '</div></div><div class="total"><strong id="total"></strong> <small>Last 7 days</small></div>'+
  '<div class="graph"><div class="axis"></div><div class="series"><svg viewBox="0 0 600 160" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="wash" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".21"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>'+
  '<path id="area" fill="url(#wash)"/><path id="curve" stroke="currentColor" stroke-width="2.5" vector-effect="non-scaling-stroke" fill="none"/></svg>'+
- state.week.map(({day},i)=>'<button class="point" data-index="'+i+'"><span>'+dayName(day)+'</span><b></b></button>').join('')+'</div></div></section>'
+ state.week.map(({day},i)=>'<button class="point" data-index="'+i+'"><span>'+dayName(day)+'</span><b></b></button>').join('')+'</div></div><div id="detail" aria-live="polite"></div></section>'
+}
+function detail(index){
+ const day=state.week[index]
+ const u=day.usage||{}
+ const rate=u.input?Math.round(100*(u.cached||0)/u.input)+'%':'N/A'
+ const time=u.requests&&u.ms!=null?((u.ms||0)/u.requests/1000).toFixed(2)+' s':'N/A'
+ $('#detail').innerHTML='<strong>'+dayName(day.day)+' UTC</strong><span>'+num(u.requests)+' requests</span><span>'+rate+' cached input</span><span>'+time+' avg</span>'
+ document.querySelectorAll('.point').forEach((p,i)=>p.setAttribute('aria-pressed',i===index))
 }
 function draw(){
  const values=state.week.map(({usage:u})=>{
   const a=u?.input||0,b=u?.output||0
-  return [a+b,a,b][metric]
+  return [a+b,a,b,u?.cached||0][metric]
  })
- const max=Math.max(4,...state.week.map(({usage:u})=>(u?.input||0)+(u?.output||0)))
+ const max=Math.max(4,...values)
  const scale=10**Math.floor(Math.log10(max/4))
  const step=Math.ceil(max/4/scale)*scale
  const compact=new Intl.NumberFormat('en-US',{notation:'compact',maximumFractionDigits:1})
@@ -86,6 +126,7 @@ function draw(){
   b.setAttribute('aria-label',dayName(state.week[i].day)+' UTC, '+num(values[i])+' '+modes[metric].toLowerCase()+' tokens')
   b.querySelector('b').textContent=num(values[i])+' tokens'
  })
+ detail(selectedDay??state.week.length-1)
  $('#curve').setAttribute('d',d)
  $('#area').setAttribute('d',d+' L600 160H0Z')
 }
@@ -97,12 +138,14 @@ function budget(s){
  row('Spent',money(s.spend)+' of $25.00')+row('Projected spend',money(s.projected))+(s.ops?.balance?row('Available after buffer',money(s.ops.balance.available)):'')+'</section>'
 }
 function log(s,limit=50){
- return '<section><div class="between"><h2>Recent activity</h2>'+(limit<50?'<button class="link" data-tab="3">View all '+icon('right')+'</button>':'<small>UTC</small>')+'</div>'+
+ const full=limit===50
+ return '<section id="events"><div class="between"><h2>Recent activity</h2>'+(limit<50?'<button class="link" data-tab="3">View all '+icon('right')+'</button>':'<small>UTC</small>')+'</div>'+
+ (full?'<input type="search" id="filter" aria-label="Filter events" placeholder="Filter by action"><p id="no-match" hidden>No matching events.</p>':'')+
  (s.audit.slice(0,limit).map(a=>row(a.action,'<time title="'+date(a.time)+' UTC">'+date(a.time).slice(5,16)+'</time>','clock')).join('')||'<p>No events recorded yet.</p>')+'</section>'
 }
 function overview(s){
  const u=s.week.at(-1).usage||{}
- const kpis=[['chat','Requests today',num(u.requests)],['bolt','Answers reused today',num(s.reuse)],['image','Images this month',num(s.images)+' <small>/ 20</small>'],['chip','Memory',(s.memory/1024).toFixed(1)+' <small>MiB</small>']]
+ const kpis=[['chat','Requests today',num(u.requests)],['bolt','Reused today',num(s.reuse)],['image','Images this month',num(s.images)+' <small>/ 20</small>'],['chip','Memory',(s.memory/1024).toFixed(1)+' <small>MiB</small>']]
  return '<div class="metrics">'+kpis.map(([g,k,v])=>'<div><span class="label">'+icon(g)+k+'</span><strong>'+v+'</strong></div>').join('')+'</div>'+
  '<div class="grid">'+plot()+budget(s)+log(s,4)+'<section><div class="between"><h2>Service health</h2><small>Nest</small></div>'+
  (s.ops?.build?row('Source build',esc(s.ops.build)):'')+row('Active jobs',s.jobs.filter(j=>['queued','running'].includes(j.state)).length,'layers')+
@@ -118,7 +161,7 @@ function operations(s){
  const controls=m?row('Last checked '+date(m.at)+' UTC','<b>'+esc(m.state)+'</b>'+action(m.state==='running'?'Suspend VM':'Wake VM',m.state==='running'?'vm_pause':'vm_wake'))+
  row('Idle timer',num(m.idle/60)+' min')+row('Reported runtime limit',num(m.maximum)+' min')+
  (m.since?row('Run started',esc(m.since)):'')+(m.cooldown?row('Cooldown until',esc(m.cooldown)):''):'<p>Check the current state without waking the VM.</p>'
- return '<section><div class="between"><h2>Live runs</h2><small>UTC · refreshes every 5 s</small></div><div id="runs">'+traceList(s.ops?.timeline||[])+'</div></section>'+
+ return '<section id="live"><div class="between"><h2>Live runs</h2><small>UTC · refreshes every 5 s</small></div><div id="runs">'+traceList(s.ops?.timeline||[])+'</div></section>'+
  '<section><div class="between"><h2>Instabox</h2>'+action('Check state','vm_state','','','','refresh')+'</div><p>Persistent Linux Medium · '+esc(s.vm)+'</p>'+controls+'</section>'
 }
 let polling=false
@@ -173,17 +216,29 @@ function jobs(s){
  return row(j.id+' · '+j.user+' · '+date(j.created),'<span>'+esc(j.state)+' · '+num(j.steps)+' steps</span>'+controls)
  }).join('')||'<p class="note">No recent jobs. DM Breezy “work in the background on …” to start one.</p>')+'</section></div>'
 }
+function access(s){
+ const labels=['Member profiles','Member search','Public search','File uploads','Reactions','Email lookup','Custom sender','Pinned messages','Bookmarks']
+ const grants=s.ops.grants
+ return '<section id="access"><div class="between"><h2>Slack access</h2><small>'+
+ (grants?grants.filter(Boolean).length+' of '+labels.length+' tracked permissions':'Awaiting Slack')+'</small></div>'+
+ (grants?'<div class="grants">'+labels.map((l,i)=>'<span class="'+(grants[i]?'granted':'missing')+'">'+icon(grants[i]?'tick':'warn')+l+'<span class="sr">'+(grants[i]?' granted':' missing')+'</span></span>').join('')+'</div>':'<p>Permissions appear after Breezy hears back from Slack.</p>')+'</section>'
+}
 function automation(s){
  return '<div class="panelstack"><section><h2>Schedules</h2>'+
  (s.tasks.map(t=>row(t.id+' · '+t.channel+' · '+(t.interval?'every '+t.interval/60+' min':t.cron+' '+t.tz), (t.paused?'Paused':'Next '+date(t.due)+' UTC')+action(t.paused?'Resume':'Pause',t.paused?'resume_task':'pause_task',t.id)+action('Delete','delete_task',t.id,'','danger'))).join('')||'<p>No scheduled tasks.</p>')+row('Pending personal reminders',num(s.reminders))+row('Draft PR watches',num(s.ci))+row('Pending GitHub approvals',num(s.prs))+(s.ops?.monitors||[]).map(m=>row(m.repo+' · '+m.last,action('Stop watching','stop_watch',m.id))).join('')+'</section><section><h2>Shared skills</h2>'+
  (s.skills.map(v=>row(v.name+' · '+v.text,action('Remove','remove_skill',v.name))).join('')||'<p>DM “propose skill NAME instructions” to add one.</p>')+
- '</section><section><h2>Integrations</h2>'+Object.entries(s.ops.integrations||{}).map(([name,ready])=>row(name,ready?'Configured':'Setup needed')).join('')+
+ '</section>'+access(s)+'<section><h2>Integrations</h2>'+Object.entries(s.ops.integrations||{}).map(([name,ready])=>row(name,ready?'Configured':'Setup needed')).join('')+
  '</section><section><h2>Workspace controls</h2>'+row('Limit Slack lookups to opted-in members',action(s.optin?'Disable':'Enable','optin',s.optin?'off':'on'))+
  '<form id="limit"><label>Monthly AI ceiling for a member<input required name="member" placeholder="Slack member ID" pattern="[UW][A-Z0-9]{4,31}"></label><label>Limit in US cents<input name="cents" required type="number" min="0" max="2500" step="1"></label><button>Save limit</button></form></section>'+
  '<section><h2>Public owner profile</h2><p>Breezy can share these facts in Slack. Leave the field blank to turn this off.</p><form id="profile"><label>About the owner<input maxlength="320" name="bio" value="'+esc(s.profile)+'"></label><button>Save profile</button></form></section>'+settings(s)+'</div>'
 }
 function costs(s){
- return ['models','features'].map(k=>'<section><h2>'+(k==='models'?'Model cost':'Feature cost')+'</h2><p>Estimated this month since tracking began</p>'+Object.entries(s.costs?.[k]||{}).map(([label,n])=>row(label,'$'+((n||0)/1e6).toFixed(4))).join('')+'</section>').join('')
+ return ['models','features'].map(k=>{
+  const entries=Object.entries(s.costs?.[k]||{}).sort((a,b)=>b[1]-a[1])
+  const total=entries.reduce((sum,[,n])=>sum+(n||0),0)
+  return '<section><div class="between"><h2>'+(k==='models'?'Model cost':'Feature cost')+'</h2><small>Monthly estimate</small></div>'+
+   entries.map(([label,n])=>row(label,'<progress aria-label="'+esc(label)+' share" max="'+(total||1)+'" value="'+Number(n||0)+'"></progress><span class="price">$'+((n||0)/1e6).toFixed(4)+'</span>')).join('')+'</section>'
+ }).join('')
 }
 function activity(s){
  const cached=s.week.reduce((a,v)=>a+(v.usage?.cached||0),0)
@@ -191,14 +246,23 @@ function activity(s){
  row('Local answers and reactions',num(s.ops?.local))+row('Estimated tokens avoided by reuse',num(s.ops?.avoided))+row('Reused answers',num(s.reuse))+row('Reused summaries',num(s.recaps))+row('Incremental summaries',num(s.delta))+row('Plans built locally',num(s.plans))+row('Local lookups',num(s.lookups))+row('Agent tool reads',num(s.toolReads))+row('Context omitted',num(s.omitted)+' bytes')+
  '</section><section><h2>Response quality</h2>'+row('Helpful / needs work',s.feedback.map(num).join(' / '))+row('Preferences saved today',num(s.preferences))+row('Reply style',esc(s.strategy||'balanced'))+row('Reply threshold',num(s.gate)+'%')+
  row('Cached input · 7 days',num(cached))+row('Quick / standard / deep / web',s.routes.map(num).join(' / '))+'</section></div>'+
- '<section><h2>Performance · 24 hours</h2><p>'+esc(s.performance)+'</p><details><summary>Diagnostics</summary><p class="note">'+esc(s.diagnostics)+'</p></details></section><div class="grid">'+costs(s)+'</div>'+log(s)+'</div>'
+ '<section><h2>Performance · 24 hours</h2><p>'+esc(s.performance)+'</p><details><summary>Diagnostics</summary><p class="note">'+esc(s.diagnostics)+'</p></details></section><div class="grid" id="costs">'+costs(s)+'</div>'+log(s)+'</div>'
 }
+panel.addEventListener('input',e=>{
+ if(e.target.id!=='filter')return
+ const term=e.target.value.trim().toLowerCase()
+ const rows=[...panel.querySelectorAll('#events .row')]
+ for(const row of rows)row.hidden=!row.textContent.toLowerCase().includes(term)
+ $('#no-match').hidden=!rows.length||rows.some(r=>!r.hidden)
+})
 function render(){
+ $('#loading').hidden=true
  $('#signin').hidden=!!state
  $('#shell').hidden=!state
  if(!state){
   panel.replaceChildren()
   $('#owner').textContent=''
+  selectedDay=null
   tab=metric=0
   return
  }
@@ -212,9 +276,25 @@ function render(){
  $('main h1').textContent=names[tab]
  panel.innerHTML=[overview,jobs,automation,activity][tab](state)
  if(tab===0)draw()
+ if(tab===2){
+  const groups=[...panel.querySelectorAll('section')]
+  const jump=document.createElement('select')
+  jump.setAttribute('aria-label','Jump to setting')
+  jump.id='jump'
+  jump.add(new Option('Jump to setting…',''))
+  groups.forEach((group,i)=>jump.add(new Option(group.querySelector('h2').textContent,i)))
+  jump.onchange=()=>{
+   if(jump.value==='')return
+   const group=groups[Number(jump.value)]
+   group.id ||= 'group-'+jump.value
+   reveal('#'+group.id)
+   jump.value=''
+  }
+  panel.prepend(jump)
+ }
 }
 function navigate(i,keyboard){
- if(i===tab)return
+ if(i===tab){window.scrollTo(0,0);return}
  const direction=i>tab?1:-1
  tab=i
  render()
@@ -249,7 +329,14 @@ async function send(data){
   if(data.op==='profile')notify('Public profile saved')
   if(data.op==='limit')notify('Monthly limit saved')
   if(data.op==='snapshot'&&before)notify('Dashboard updated')
- }catch(e){notify(e.message,true)}
+ }catch(e){
+  if(!state && $('#signin').hidden){
+   $('#loading').hidden=false
+   $('#loading').innerHTML='Couldn’t connect to Breezy. <button type="button">Try again</button>'
+   $('#loading button').onclick=()=>send({op:'snapshot'})
+  }
+  notify(e.message,true)
+ }
  finally{busy=false;document.body.removeAttribute('aria-busy')}
 }
 tabs.forEach((b,i)=>{
@@ -280,7 +367,8 @@ $('main').addEventListener('click',e=>{
  if(!button)return
  const {op,target,user,mode,tab:next}=button.dataset
  if(mode!==undefined){metric=Number(mode);draw();return}
- if(next!==undefined){navigate(Number(next),!e.detail);return}
+ if(button.dataset.index!==undefined){selectedDay=Number(button.dataset.index);detail(selectedDay);return}
+ if(next!==undefined){navigate(Number(next),!e.detail);reveal('#events');return}
  if(!op||busy)return
  const request={op,target,user}
  if(['drop_memory','vm_pause','vm_wake','publish','withdraw','stopall','delete_task','remove_skill','cancel'].includes(op)){

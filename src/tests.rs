@@ -3966,3 +3966,77 @@ async fn forgetting_a_wait_removes_all_saved_work_for_that_thread_only() -> Resu
     assert_eq!(jobs[0]["thread"], "2.0");
     Ok(())
 }
+
+#[tokio::test]
+async fn direct_app_tags_and_location_corrections_stay_local() -> Result<()> {
+    let b = history_fixture()?;
+    let info = b.db.get("fixture:conversations.info")?;
+    let mut here = info.clone();
+    here["channel"]["id"] = json!("C1");
+    b.db.put("fixture:conversations.info", &here, DAY)?;
+    b.handle(&mention(
+        "UA",
+        "2.0",
+        "didnt u see me getting pinged nonstop by sailor’s log 😭",
+    ))
+    .await?;
+    assert!(b.db.get("mock:ai")?.is_null());
+    b.db.put("fixture:conversations.info", &info, DAY)?;
+    b.db.put("fixture:conversations.history",&json!({"messages":[
+        {"ts":"1.9","bot_id":"B1","bot_profile":{"name":"Sailor’s Log"},"text":"<@UA> secret words"},
+        {"ts":"1.8","bot_id":"B1","username":"Sailor’s Log","subtype":"bot_message","text":"fallback","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"hi <@UA|example>"}}]},
+        {"ts":"1.7","bot_id":"B2","team":"TOTHER","text":"<@UA>"},
+        {"ts":"1.6","bot_id":"B2","text":"<@UAX>"},
+        {"ts":"1.5","user":"UBOT123","bot_id":"B2","text":"<@UA>"},
+        {"ts":"1.4","user":"UNEW","text":"<@UA>"},
+        {"ts":"1.3","hidden":true,"bot_id":"B1","text":"<@UA>"},
+        {"ts":"2.3","bot_id":"B1","text":"<@UA>"}
+    ]}),DAY)?;
+    b.handle(&json!({"event":{"user":"UA","type":"message","channel":"C1","ts":"2.1","thread_ts":"1.0","text":"nah in <#C12345|winds-cove>"}})).await?;
+    let reply = b.db.get("mock:chat.postMessage")?;
+    let text = s(&reply["text"]);
+    assert!(
+        text.contains("Sailor’s Log")
+            && text.contains("2 posts")
+            && text.contains("/C12345/p19")
+            && !text.contains("secret words"),
+        "{reply}"
+    );
+    assert!(b.db.get("mock:ai")?.is_null());
+    b.handle(&mention(
+        "UA",
+        "2.2",
+        "when is launch in <#C12345|project>?",
+    ))
+    .await?;
+    assert!(!b.db.get("mock:input")?.to_string().contains("secret words"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn code_formatted_display_names_are_not_slack_mentions() -> Result<()> {
+    let b = history_fixture()?;
+    b.db.put("fixture:users.info",&json!({"user":{"id":"UOWNER","team_id":"T12345","profile":{"display_name":"Example User"}}}),DAY)?;
+    b.db.put("fixture:conversations.history",&json!({"messages":[
+        {"ts":"1.8","bot_id":"B1","bot_profile":{"name":"Sailor's Log"},"text":"`@Example User` coded for 6 hours"},
+        {"ts":"1.7","bot_id":"B1","bot_profile":{"name":"Sailor's Log"},"text":"`@Example User 2`"},
+        {"ts":"1.6","bot_id":"B1","bot_profile":{"name":"Sailor's Log"},"text":"`@Example User` coded for 5 hours"}
+    ]}),DAY)?;
+    b.handle(&mention(
+        "UOWNER",
+        "2.0",
+        "didnt u see me getting pinged in <#C12345|test>",
+    ))
+    .await?;
+    let reply = b.db.get("mock:chat.postMessage")?;
+    let text = s(&reply["text"]);
+    assert!(
+        text.contains("2 posts")
+            && text.contains("backticks")
+            && !text.contains("tagged u")
+            && !text.contains("hours"),
+        "{text}"
+    );
+    assert!(b.db.get("mock:ai")?.is_null());
+    Ok(())
+}

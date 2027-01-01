@@ -105,9 +105,11 @@ impl Bot {
             "GitHub owner":!var("GITHUB_TOKEN").is_empty() && !var("GITHUB_REPOS").is_empty(),
             "GitHub member sign-in":accounts::configured(),
             "AgentMail":!var("AGENTMAIL_API_KEY").is_empty() && !var("AGENTMAIL_INBOX").is_empty(),
-            "Local emoji preparation":true
+            "Local emoji preparation":true,
+            "Owner search token":!var("SLACK_OWNER_SEARCH_TOKEN").is_empty(),
+            "Instabox":!var("INSTABOX_MACHINE_ID").is_empty() && !var("INSTABOX_API_KEY").is_empty()
         });
-        let ops = json!({"integrations":integrations,"auto":self.automatic_status()?,"balance":self.balance()?,"build":identity::build(),"repo":identity::REPO,"timeline":self.timeline()?,"policies":policies,"machine":self.db.get("machine")?,
+        let ops = json!({"grants":self.db.get("directory:grants")?,"integrations":integrations,"auto":self.automatic_status()?,"balance":self.balance()?,"build":identity::build(),"repo":identity::REPO,"timeline":self.timeline()?,"policies":policies,"machine":self.db.get("machine")?,
             "memory":self.db.list(&format!("memo:{}:",self.owner))?,"suggestions":self.db.list("suggestion:")?,
             "published":self.db.list("published:")?,"pending":self.db.get("strategy:pending")?,"previous":self.db.get("strategy:previous")?,
             "avoided":m("avoided"),"local":m("local"),"monitors":self.db.list("observe:")?});
