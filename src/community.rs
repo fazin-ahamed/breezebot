@@ -174,6 +174,22 @@ pub fn inline_label(text: &str) -> String {
         .replace(['|', '*', '~', '\n', '\r', '`'], " ")
 }
 
+pub fn profile_question(q: &str) -> bool {
+    q.contains("<@")
+        && [
+            "timezone",
+            "time zone",
+            "what time is it for",
+            "local time",
+            "pronouns",
+            "slack profile",
+            "slack status",
+            "job title",
+        ]
+        .iter()
+        .any(|word| q.contains(word))
+}
+
 pub fn asks_activity(q: &str) -> bool {
     q.contains("background check")
         || q.contains("bg check")
@@ -391,7 +407,8 @@ impl Bot {
                 cut(v.trim(), n)
             }
         };
-        let card = json!({"name":name,"real":safe(real,65),"title":safe(title,100)});
+        let card = json!({"name":name,"real":safe(real,65),"title":safe(title,100),
+            "tz":safe(s(&u["tz"]),64),"pronouns":safe(s(&profile["pronouns"]),40)});
         let _ = self.db.put(&key, &card, 3600);
         Some(card)
     }
@@ -609,6 +626,7 @@ impl Bot {
                     && prompt.trim().ends_with('>')
                     && prompt.starts_with("<@"));
             if !(follow
+                || profile_question(q)
                 || check
                 || q.starts_with("who is ")
                 || q.starts_with("who's ")
@@ -628,6 +646,47 @@ impl Bot {
             let mut result = format!("<{}team/{id}|{}>", self.workspace, inline_label(name));
             if let Some(title) = profile["title"].as_str().filter(|v| !v.is_empty()) {
                 result.push_str(&format!(" · {}", inline_label(title)));
+            }
+            if profile_question(q) {
+                let mut fields = vec![];
+                if (q.contains("pronouns") || q.contains("profile"))
+                    && !s(&profile["pronouns"]).is_empty()
+                {
+                    fields.push(inline_label(s(&profile["pronouns"])));
+                }
+                if (q.contains("time") || q.contains("profile"))
+                    && let Ok(zone) = jiff::tz::TimeZone::get(s(&profile["tz"]))
+                {
+                    let local = jiff::Timestamp::from_second(now())?.to_zoned_datetime(zone);
+                    fields.push(format!(
+                        "{} · {}",
+                        inline_label(s(&profile["tz"])),
+                        local.strftime("%a %H:%M")
+                    ));
+                }
+                if q.contains("slack status")
+                    && let Ok(data) = self.slack("users.info", json!({"user":id})).await
+                {
+                    let u = &data["user"];
+                    let status = s(&u["profile"]["status_text"]);
+                    if u["team_id"] == self.team
+                        && u["id"] == id
+                        && u["deleted"] != true
+                        && !status.is_empty()
+                        && !projects::private(status)
+                        && !status.contains(['@', '<', '>'])
+                        && !status.contains("://")
+                    {
+                        fields.push(inline_label(&cut(status, 120)));
+                    }
+                }
+                if !fields.is_empty() {
+                    result.push_str(&format!(" · {}", fields.join(" · ")));
+                } else if !q.contains("profile")
+                    && !(q.contains("job title") && !s(&profile["title"]).is_empty())
+                {
+                    result.push_str(" · Slack hasn’t shared that field.");
+                }
             }
             if check || (follow && pending["check"] == true) {
                 result.push_str(" · only the workspace owner can search member activity.");

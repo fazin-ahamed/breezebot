@@ -26,10 +26,20 @@ pub async fn request(
     response_json(builder.send().await?, service, limit).await
 }
 pub(crate) async fn response_json(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     service: &str,
     limit: usize,
 ) -> Result<Value> {
+    Ok(serde_json::from_slice(
+        &response_bytes(response, service, limit).await?,
+    )?)
+}
+
+pub(crate) async fn response_bytes(
+    mut response: reqwest::Response,
+    service: &str,
+    limit: usize,
+) -> Result<Vec<u8>> {
     if !response.status().is_success() {
         return Err(notice(&format!(
             "{service} returned HTTP {}. Check access and quota.",
@@ -43,7 +53,7 @@ pub(crate) async fn response_json(
         }
         buf.extend_from_slice(&chunk);
     }
-    Ok(serde_json::from_slice(&buf)?)
+    Ok(buf)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -153,6 +163,7 @@ impl Bot {
                 | "files.list"
                 | "users.info"
                 | "pins.list"
+                | "reactions.get"
                 | "conversations.info"
                 | "conversations.members"
                 | "conversations.history"
@@ -221,6 +232,12 @@ impl Bot {
                 2_000_000,
             )
             .await?;
+        }
+        if matches!(
+            (method, s(&response["error"])),
+            ("reactions.add", "already_reacted") | ("reactions.remove", "no_reaction")
+        ) {
+            return Ok(json!({"ok":true}));
         }
         if response["ok"] != true {
             eprintln!("Slack {method} failed: {}", s(&response["error"]));

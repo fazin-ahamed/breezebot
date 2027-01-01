@@ -36,46 +36,66 @@ impl Bot {
             .split_once(' ')
             .ok_or_else(|| notice("Provide a destination and text."))?;
         let mut sender = String::new();
-        let (target, label, body, title) = if cmd == "!append" {
-            let canvas = slack_id(target, 'F')?;
-            let record = self.db.get(&format!("canvas:{canvas}"))?;
-            let original = s(&record["channel"]);
-            if original.is_empty() {
-                return Err(notice("Only canvases created by Breezy can be extended."));
-            }
-            let name = self.public_destination(original).await?;
-            (canvas, format!("Append to {canvas} in #{name}"), body, "")
-        } else {
-            let dest = slack_id(target, 'C')?;
-            let name = self.public_destination(dest).await?;
-            if cmd == "!canvas" {
-                let (title, text) = body
-                    .split_once('|')
-                    .ok_or_else(|| notice("Provide a title | content."))?;
-                if title.trim().is_empty() || title.len() > 120 {
-                    return Err(notice("Use a short title."));
+        let mut section = Value::Null;
+        let (target, label, body, title) =
+            if matches!(cmd, "!append" | "!canvas_replace" | "!canvas_after") {
+                let canvas = slack_id(target, 'F')?;
+                let record = self.db.get(&format!("canvas:{canvas}"))?;
+                let original = s(&record["channel"]);
+                if original.is_empty() {
+                    return Err(notice("Only canvases created by Breezy can be extended."));
                 }
-                (dest, format!("Create canvas in #{name}"), text, title)
+                let name = self.public_destination(original).await?;
+                if cmd == "!append" {
+                    (canvas, format!("Append to {canvas} in #{name}"), body, "")
+                } else {
+                    let (term, markdown) = body
+                        .split_once('|')
+                        .ok_or_else(|| notice("Supply canvas ID, unique text | new content."))?;
+                    section = self.canvas_target(original, canvas, term.trim()).await?;
+                    let op = if cmd == "!canvas_replace" {
+                        "Replace the entire section containing"
+                    } else {
+                        "Insert after the section containing"
+                    };
+                    (
+                        canvas,
+                        format!("{op} “{}” in #{name} · {}", term.trim(), s(&section["id"])),
+                        markdown.trim(),
+                        "",
+                    )
+                }
             } else {
-                let mut label = format!("Post to #{name}");
-                if cmd == "!post_as_me" {
-                    let profile = self
-                        .member_name(&self.owner)
-                        .await
-                        .ok_or_else(|| notice("Couldn't verify your Slack profile."))?;
-                    sender = format!("{} via Breezy", cut(&profile, 50));
-                    label.push_str(&format!(" as {sender}"));
+                let dest = slack_id(target, 'C')?;
+                let name = self.public_destination(dest).await?;
+                if cmd == "!canvas" {
+                    let (title, text) = body
+                        .split_once('|')
+                        .ok_or_else(|| notice("Provide a title | content."))?;
+                    if title.trim().is_empty() || title.len() > 120 {
+                        return Err(notice("Use a short title."));
+                    }
+                    (dest, format!("Create canvas in #{name}"), text, title)
+                } else {
+                    let mut label = format!("Post to #{name}");
+                    if cmd == "!post_as_me" {
+                        let profile = self
+                            .member_name(&self.owner)
+                            .await
+                            .ok_or_else(|| notice("Couldn't verify your Slack profile."))?;
+                        sender = format!("{} via Breezy", cut(&profile, 50));
+                        label.push_str(&format!(" as {sender}"));
+                    }
+                    (dest, label, body, "")
                 }
-                (dest, label, body, "")
-            }
-        };
+            };
         if body.trim().is_empty() || body.len() > 2500 {
             return Err(notice("Provide up to 2500 bytes of content."));
         }
         let key = id();
         self.db.put(
             &format!("outbox:{channel}:{key}"),
-            &json!({"target":target,"body":body,"title":title,"cmd":cmd,"sender":sender}),
+            &json!({"target":target,"body":body,"title":title,"cmd":cmd,"sender":sender,"section":section}),
             600,
         )?;
         Ok((
@@ -100,7 +120,7 @@ impl Bot {
             return self.send_connector(&p, key).await;
         }
         let record = self.db.get(&format!("canvas:{target}"))?;
-        let dest = if op == "!append" {
+        let dest = if matches!(op, "!append" | "!canvas_replace" | "!canvas_after") {
             s(&record["channel"])
         } else {
             target
@@ -136,6 +156,23 @@ impl Bot {
                     3650 * DAY,
                 )?;
                 return Ok(format!("Created canvas {cid}."));
+            }
+            "!canvas_replace" | "!canvas_after" => {
+                let expected = &p["section"];
+                let current = self
+                    .canvas_target(dest, target, s(&expected["match"]))
+                    .await?;
+                if current != *expected || self.stopped()? || !self.consented(&self.owner)? {
+                    return Err(notice(
+                        "The canvas or access changed. Make a fresh preview.",
+                    ));
+                }
+                let op = if op == "!canvas_replace" {
+                    "replace"
+                } else {
+                    "insert_after"
+                };
+                self.slack("canvases.edit",json!({"canvas_id":target,"changes":[{"operation":op,"section_id":current["id"],"document_content":doc}]})).await?;
             }
             "!append" => {
                 self.slack("canvases.edit",json!({"canvas_id":target,"changes":[{"operation":"insert_at_end","document_content":doc}]})).await?;

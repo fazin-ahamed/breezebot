@@ -222,7 +222,7 @@ impl Bot {
         let mut items = vec![
             "joined Slack channels, paged posts and thread replies via a channel tag or permalink. Private content only for verified members in that channel or a DM",
             "project guides, live YSWS catalogs and emoji search",
-            "attachments, shared canvases and thread notes",
+            "shared file listings, attachments, canvas sections, emoji reactions and thread notes",
             "read-only public GitHub links",
             "math and conversions",
             "file exports",
@@ -247,7 +247,11 @@ impl Bot {
             if accounts::configured() {
                 items.push("personal GitHub reads and confirmed changes")
             }
-            items.extend(["project notes", "reminders", "background jobs"])
+            items.extend([
+                "project notes",
+                "reminders",
+                "background jobs and timed follow-ups",
+            ])
         } else {
             items.push("this channel’s history");
             if grants[7] == true {
@@ -285,6 +289,7 @@ impl Bot {
                 items.push("reviewed posts as you via Breezy");
             }
             items.push("private search with Slack authorization");
+            items.push("reviewed canvas section edits");
             items.push("local emoji preparation and #emojibot handoff");
             items.extend([
                 "public Slack activity",

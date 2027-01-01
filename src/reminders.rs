@@ -1,6 +1,6 @@
 use crate::{tools::notice, *};
 
-fn parse(args: &str) -> Option<(i64, &str)> {
+pub(crate) fn parse(args: &str) -> Option<(i64, &str)> {
     let (amount, rest) = args.split_once(char::is_whitespace)?;
     let (seconds, text) = if let Some(n) = bot::duration(&amount.to_ascii_lowercase()) {
         (n, rest)

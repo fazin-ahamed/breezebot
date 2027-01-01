@@ -3733,3 +3733,236 @@ async fn pinned_question_skips_history_and_routing_calls() -> Result<()> {
     assert_eq!(b.db.get("mock:ai")?, 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn wait_jobs_sleep_resume_once_and_stop_in_the_same_dm() -> Result<()> {
+    let b = fixture();
+    let event = |text: &str, ts: &str| json!({"event":{"type":"message","user":"UOWNER","channel":"D1","thread_ts":"1.0","ts":ts,"text":text}});
+    b.db.put("fixture:ai", &json!("Use the blue one."), DAY)?;
+    b.db.put("history:D1:1.0:UOWNER",&json!([{"role":"user","content":"Which color for the sign?"},{"role":"assistant","content":"Blue."}]),DAY)?;
+    b.handle(&event("wait 2 minutes then compare those colors", "1.1"))
+        .await?;
+    let mut job = b.db.list("work:UOWNER:")?.remove(0);
+    let key = format!("work:UOWNER:{}", s(&job["id"]));
+    assert_eq!(job["task"], "compare those colors");
+    assert_eq!(b.db.next_job_due()?, job["due"].as_i64());
+    assert!(!b.work_one().await?);
+    assert!(b.db.get("mock:ai")?.is_null());
+    b.job_command(
+        "UOWNER",
+        "D1",
+        "1.3",
+        "!background_work",
+        "What is 1 plus 1?",
+    )?;
+    assert!(b.work_one().await?);
+    assert_eq!(b.db.get(&key)?["state"], "queued");
+    job["due"] = json!(now() - 1);
+    b.db.put(&key, &job, DAY)?;
+    assert!(b.work_one().await?);
+    assert!(
+        b.db.get("mock:input")?
+            .to_string()
+            .contains("color for the sign")
+    );
+    assert_eq!(b.db.get("mock:chat.postMessage")?["thread_ts"], "1.0");
+    assert_eq!(b.db.get(&key)?["state"], "done");
+    assert!(!b.work_one().await?);
+    b.handle(&event("wait 1h and check the plan", "1.4"))
+        .await?;
+    assert!(b.db.next_job_due()?.is_some());
+    b.handle(&event("stop", "1.5")).await?;
+    assert!(b.db.next_job_due()?.is_none());
+    assert!(!b.work_one().await?);
+    for args in [
+        "3m !run hello",
+        "2h post as me in <#C12345> hi",
+        "1m wait 5m rerun",
+        "8d check launch",
+    ] {
+        assert!(b.job_command("UOWNER", "D1", "1.0", "!wait", args).is_err());
+    }
+    assert!(
+        b.job_command("UA", "C1", "1.0", "!wait", "10m check")
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn emoji_index_only_keeps_names_and_reactions_stay_in_the_signed_conversation() -> Result<()>
+{
+    let b = fixture();
+    b.db.put("fixture:emoji.list",&json!({"ok":true,"emoji":{"tiny-wave":"https://invalid/ignored","wave":"alias:hi","<@unsafe>":"bad","wave-fast":"https://invalid/more"}}),DAY)?;
+    assert_eq!(
+        b.find_emoji("wave").await?,
+        ":wave:  :wave-fast:  :tiny-wave:"
+    );
+    b.db.take("fixture:emoji.list")?;
+    assert_eq!(b.workspace_emoji("tiny wave").await?, ":tiny-wave:");
+    let cached = b.db.get("directory:emoji")?.to_string();
+    assert!(!cached.contains("https") && !cached.contains("unsafe"));
+    b.handle(&mention(
+        "UA",
+        "1.2",
+        "react with :wave: on the original message",
+    ))
+    .await?;
+    assert_eq!(
+        b.db.take("mock:reactions.add")?,
+        json!({"channel":"C1","name":"wave","timestamp":"1.0"})
+    );
+    b.handle(&mention("UA","1.3","remove reaction :wave: from <https://example.slack.com/archives/C1/p1000001?thread_ts=1.0>")).await?;
+    assert_eq!(b.db.take("mock:reactions.remove")?["timestamp"], "1.000001");
+    b.handle(&mention(
+        "UA",
+        "1.4",
+        "react with :wave: on https://example.slack.com/archives/C2/p1000000",
+    ))
+    .await?;
+    assert!(b.db.get("mock:reactions.add")?.is_null());
+    b.db.put("fixture:reactions.get",&json!({"channel":"C1","message":{"ts":"1.0","reactions":[{"name":"wave","count":4,"users":["UA","UCHAT"]}]}}),DAY)?;
+    b.handle(&mention("UA", "1.5", "show reactions")).await?;
+    assert_eq!(b.db.get("mock:chat.postMessage")?["text"], ":wave: × 4");
+    assert!(b.db.get("mock:ai")?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn slack_profile_fields_do_not_invoke_member_research_or_export_email() -> Result<()> {
+    let b = fixture();
+    b.db.put("fixture:users.info",&json!({"user":{"id":"UMEMBER","team_id":"T12345","tz":"Asia/Dubai","profile":{"display_name":"Member","pronouns":"they/them","email":"never@invalid","status_text":"on break"}}}),DAY)?;
+    for (ts, q, field) in [
+        ("1.1", "what time is it for <@UMEMBER>?", "Asia/Dubai"),
+        ("1.2", "what are <@UMEMBER>’s pronouns?", "they/them"),
+        ("1.3", "what is <@UMEMBER>'s Slack status?", "on break"),
+    ] {
+        b.handle(&mention("UOWNER", ts, q)).await?;
+        let answer = b.db.take("mock:chat.postMessage")?.to_string();
+        assert!(
+            answer.contains(field) && !answer.contains("never@invalid"),
+            "{answer}"
+        );
+    }
+    assert!(b.db.get("mock:ai")?.is_null());
+    assert!(b.db.get("mock:assistant.search.context")?.is_null());
+    assert!(
+        !b.db
+            .get("directory:UMEMBER")?
+            .to_string()
+            .contains("never@invalid")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn canvas_section_edits_are_unique_revision_bound_and_single_use() -> Result<()> {
+    let b = history_fixture()?;
+    b.db.put("canvas:F12345", &json!({"channel":"C12345"}), DAY)?;
+    let file = json!({"file":{"id":"F12345","filetype":"canvas","title":"Notes","channels":["C12345"],"updated":101}});
+    b.db.put("fixture:files.info", &file, DAY)?;
+    let method = "fixture:canvases.sections.lookup";
+    b.db.put(
+        method,
+        &json!({"sections":[{"id":"temp:C:1"},{"id":"temp:C:2"}]}),
+        DAY,
+    )?;
+    let args = "F12345 Launch time | Wednesday";
+    assert!(b.draft("D1", "!canvas_replace", args).await.is_err());
+    assert!(
+        b.canvas_read("C2", "!sections", "F12345 Launch")
+            .await
+            .is_err()
+    );
+    b.db.put(method, &json!({"sections":[{"id":"temp:C:1"}]}), DAY)?;
+    let (_, key) = b.draft("D1", "!canvas_replace", args).await?;
+    let mut changed = file.clone();
+    changed["file"]["updated"] = json!(102);
+    b.db.put("fixture:files.info", &changed, DAY)?;
+    assert!(b.send_draft("D1", &key, true).await.is_err());
+    assert!(b.db.get("mock:canvases.edit")?.is_null());
+    for (cmd, operation) in [
+        ("!canvas_replace", "replace"),
+        ("!canvas_after", "insert_after"),
+    ] {
+        let (preview, key) = b.draft("D1", cmd, args).await?;
+        assert!(preview.contains("Wednesday") && preview.contains("Launch time"));
+        b.send_draft("D1", &key, true).await?;
+        let edit = b.db.take("mock:canvases.edit")?;
+        assert_eq!(edit["changes"][0]["operation"], operation);
+        assert_eq!(edit["changes"][0]["section_id"], "temp:C:1");
+        assert_eq!(
+            edit["changes"][0]["document_content"]["markdown"],
+            "Wednesday"
+        );
+        b.send_draft("D1", &key, true).await?;
+        assert!(b.db.get("mock:canvases.edit")?.is_null());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Live read-only Slack emoji directory, no messages or writes"]
+async fn live_native_emoji_index() -> Result<()> {
+    dotenvy::dotenv().ok();
+    let mut b = Arc::try_unwrap(fixture()).ok().unwrap();
+    b.token = required("SLACK_BOT_TOKEN")?;
+    b.workspace_emoji("wave").await?;
+    let cache = b.db.get("directory:emoji")?;
+    assert!(s(&cache).lines().count() > 100 && !s(&cache).contains("://"));
+    println!("cached names in {} bytes", s(&cache).len());
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_canvas_reader_can_only_open_ids_listed_for_this_turn() -> Result<()> {
+    for selected in ["F11111", "F22222"] {
+        let b = fixture();
+        b.db.put("fixture:files.list",&json!({"files":[
+            {"id":"F11111","filetype":"canvas","title":"Launch","channels":["C1"]},
+            {"id":"F22222","filetype":"canvas","title":"Launch hidden","groups":["G2"]},
+            {"id":"F33333","filetype":"text","title":"Launch notes","channels":["C1"]},
+            {"id":"F44444","filetype":"canvas","title":"Launch gone","is_tombstoned":true,"channels":["C1"]}
+        ]}),DAY)?;
+        assert_eq!(b.shared_files("C1", "launch", false).await?.len(), 2);
+        b.db.put("fixture:ai", &json!("Done."), DAY)?;
+        for (round, name, query) in [(1, "list_canvases", "launch"), (2, "read_canvas", selected)] {
+            b.db.put(&format!("fixture:turn:{round}"),&json!({"status":"completed","id":format!("resp_{round}"),"model":"gpt-6.1-terra",
+                "output":[{"type":"function_call","name":name,"arguments":json!({"query":query}).to_string(),"id":format!("fc_{round}"),"call_id":format!("call_{round}"),"status":"completed"}]}),DAY)?;
+        }
+        // The visible canvas was unshared after listing. Rechecking must block download.
+        b.db.put("fixture:files.info",&json!({"file":{"id":selected,"filetype":"canvas","channels":["C2"],"title":"Hidden now"}}),DAY)?;
+        b.handle(&mention("UA", "1.4", "what does our launch canvas say?"))
+            .await?;
+        let second = b.db.get("mock:request:2")?;
+        assert_eq!(second["tools"][0]["name"], "read_canvas");
+        let evidence = second["input"].to_string();
+        assert!(
+            evidence.contains("F11111")
+                && !evidence.contains("F22222")
+                && !evidence.contains("F33333")
+                && !evidence.contains("F44444")
+        );
+        let opened = b.db.get("mock:files.info")?;
+        if selected == "F22222" {
+            assert!(opened.is_null());
+        } else {
+            assert_eq!(opened["file"], "F11111");
+            assert!(!b.db.get("mock:input")?.to_string().contains("Hidden now"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn forgetting_a_wait_removes_all_saved_work_for_that_thread_only() -> Result<()> {
+    let b = fixture();
+    for root in ["1.0", "2.0"] {
+        b.job_command("UOWNER", "D1", root, "!wait", "1h then review the plan")?;
+    }
+    b.handle(&json!({"event":{"type":"message","channel":"D1","user":"UOWNER","text":"forget this thread","thread_ts":"1.0","ts":"1.5"}})).await?;
+    let jobs = b.db.list("work:UOWNER:")?;
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["thread"], "2.0");
+    Ok(())
+}

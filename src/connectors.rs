@@ -60,6 +60,11 @@ impl Bot {
         {
             return Err(notice("give me a short emoji search term."));
         }
+        if let Ok(names) = self.workspace_emoji(term).await
+            && !names.is_empty()
+        {
+            return Ok(names);
+        }
         let key = format!("web:emoji:{}", intelligence::fingerprint(&[term]));
         let _guard = self.flight(&key).await;
         if let Some(cached) = self.db.get(&key)?.as_str() {

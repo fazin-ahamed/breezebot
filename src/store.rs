@@ -150,6 +150,15 @@ impl Store {
         )?)
     }
 
+    pub fn next_job_due(&self) -> Result<Option<i64>> {
+        Ok(self.0.lock().unwrap().query_row(
+            "SELECT MIN(json_extract(value,'$.due')) FROM state
+             WHERE key GLOB 'work:*' AND expires>? AND json_extract(value,'$.state')='queued'",
+            [now()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn next_reminder(&self) -> Result<Option<(String, i64)>> {
         Ok(self
             .0

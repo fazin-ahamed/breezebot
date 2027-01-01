@@ -97,6 +97,11 @@ pub(crate) fn route(prompt: &str) -> (&str, &str) {
             &request[start..request.len() - tail.len()],
         );
     }
+    if let Some(wait) = lower.strip_prefix("wait ")
+        && wait.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return ("!wait", &request[5..]);
+    }
     if lower.starts_with("every ")
         && lower[6..].split([' ', ',']).next().is_some_and(|d| {
             matches!(
@@ -108,11 +113,23 @@ pub(crate) fn route(prompt: &str) -> (&str, &str) {
         return ("!weekly", &request[6..]);
     }
     for (phrase, command) in [
+        ("react to this with ", "!react"),
+        ("react with ", "!react"),
+        ("add reaction ", "!react"),
+        ("remove reaction ", "!unreact"),
+        ("remove your reaction ", "!unreact"),
+        ("search emojis for ", "!find_emoji"),
         ("find an emoji for ", "!find_emoji"),
         ("find emoji ", "!find_emoji"),
+        ("find sections in canvas ", "!sections"),
+        ("list headings in canvas ", "!sections"),
+        ("replace in canvas ", "!canvas_replace"),
+        ("insert after in canvas ", "!canvas_after"),
         ("read canvas ", "!read_canvas"),
         ("show canvas ", "!read_canvas"),
         ("list canvases matching ", "!canvases"),
+        ("find files matching ", "!shared_files"),
+        ("list files matching ", "!shared_files"),
         ("get email attachment ", "!mail_attachment"),
         ("read email thread ", "!mail_threads"),
         ("read email ", "!mail"),
@@ -132,6 +149,10 @@ pub(crate) fn route(prompt: &str) -> (&str, &str) {
         return ("!gh", request);
     }
     let exact = match bare {
+        "show reactions"
+        | "what reactions are on this message"
+        | "show reactions on this thread" => "!reactions",
+        "list files here" | "list shared files" | "show shared files" => "!shared_files",
         "list canvases" | "show canvases" | "list canvases here" => "!canvases",
         "show my inbox" | "list emails" => "!mail",
         "list email threads" => "!mail_threads",
@@ -204,6 +225,7 @@ pub(crate) fn route(prompt: &str) -> (&str, &str) {
         return (exact, "");
     }
     for (prefix, cmd) in [
+        ("check back in ", "!wait"),
         ("work in the background on ", "!background_work"),
         ("work in background on ", "!background_work"),
         ("research in the background ", "!investigate"),
@@ -602,6 +624,31 @@ impl Bot {
             return self.slack("chat.postEphemeral",json!({"channel":channel,"user":user,"text":"you’re opted out. DM “opt in” to return."})).await.map(|_|());
         }
         if cmd == "!cancel" {
+            if dm
+                && (thread == ts || self.db.get(&format!("job:{history}"))?.is_null())
+                && (thread != ts || self.db.live_count(&format!("dm-turn:{channel}:{user}:"))? == 0)
+            {
+                let jobs = self.db.list(&format!("work:{user}:"))?;
+                let mut matches = jobs.iter().filter(|j| {
+                    j["channel"] == channel
+                        && (thread == ts || j["thread"] == thread)
+                        && matches!(s(&j["state"]), "queued" | "running")
+                });
+                if let Some(job) = matches.next() {
+                    if matches.next().is_some() {
+                        return self
+                            .post(
+                                channel,
+                                thread,
+                                "which job? say “show my jobs”, then “cancel job ID”.",
+                                vec![],
+                            )
+                            .await;
+                    }
+                    self.change_job(user, channel, s(&job["id"]), "!job_cancel")?;
+                    return self.post(channel, thread, "Stopped.", vec![]).await;
+                }
+            }
             let active;
             let target = if dm && thread == ts {
                 active = self.db.list(&format!("dm-turn:{channel}:{user}:"))?;
@@ -697,6 +744,7 @@ impl Bot {
             return Ok(());
         }
         if leaving || cmd == "!forget" {
+            self.forget_waits(user, channel, thread)?;
             self.pending.lock().unwrap().remove(&history);
         }
         if leaving {
@@ -1004,6 +1052,20 @@ impl Bot {
                 )
                 .await;
         };
+        if matches!(cmd, "!react" | "!unreact" | "!reactions") && (!implicit || continuing) {
+            let result = self
+                .reaction(channel, thread, event_ts, cmd, route(prompt).1)
+                .await;
+            self.metric("local");
+            return match result {
+                Ok(None) => self.follow_thread(channel, thread, user, event_ts),
+                Ok(Some(text)) => {
+                    self.post_emoji_text(channel, thread, &text).await?;
+                    self.follow_thread(channel, thread, user, event_ts)
+                }
+                Err(e) => self.post(channel, thread, &explain(&e), vec![]).await,
+            };
+        }
         // Resolve sensitive requests before channel routing, memory or model tools.
         if matches!(
             cmd,
@@ -1216,6 +1278,7 @@ impl Bot {
             None
         };
         if local.is_none()
+            && !community::profile_question(&lower)
             && user == self.owner
             && (threaded || community::asks_activity(&lower) || prompt.contains("<@"))
             && self
@@ -1288,7 +1351,11 @@ impl Bot {
             || (!implicit && repository::related(prompt) && !context.evidence.is_empty())
             || repository::handoff(&before, user, prompt)
             || (!implicit && !repository::links(prompt).is_empty())
-            || (resource && (!implicit || direct))
+            || ((resource
+                || lower.contains("canvas")
+                || lower.contains("emoji")
+                || lower.contains("shared files"))
+                && (!implicit || direct))
             || updates.is_some()
             || local.is_some()
             || person.is_some()
@@ -1376,6 +1443,12 @@ impl Bot {
                     uploaded || is_local || is_person || cmd == "!attachment" || !receipt.is_null();
                 if is_person {
                     self.slack("chat.postMessage",json!({"channel":channel,"thread_ts":thread,"text":"Slack member lookup","blocks":[{"type":"section","text":{"type":"mrkdwn","verbatim":true,"text":answer}}],"unfurl_links":false,"unfurl_media":false})).await?;
+                } else if cmd == "!find_emoji"
+                    && answer
+                        .split_whitespace()
+                        .all(|v| v.starts_with(':') && v.ends_with(':') && emoji::name(v).is_ok())
+                {
+                    self.post_emoji_text(channel, thread, &answer).await?;
                 } else if !uploaded {
                     self.deliver(
                         channel,
@@ -1625,8 +1698,8 @@ impl Bot {
                 }
                 return plain(text);
             }
-            "!work" | "!background_work" | "!investigate" | "!job_cancel" | "!job_pause"
-            | "!job_resume" | "!redirect" | "!job_status" => {
+            "!work" | "!wait" | "!background_work" | "!investigate" | "!job_cancel"
+            | "!job_pause" | "!job_resume" | "!redirect" | "!job_status" => {
                 return self.job_command(t.user, t.channel, t.thread, cmd, args);
             }
             "!remember" | "!memories" | "!clear_memory" | "!drop_memory" | "!edit_memory"
@@ -1744,7 +1817,7 @@ impl Bot {
                     "Cleared your memory for this thread and stopped following it.".into(),
                 );
             }
-            "!canvases" | "!read_canvas" => {
+            "!canvases" | "!read_canvas" | "!sections" | "!shared_files" => {
                 return plain(self.canvas_read(t.channel, cmd, args).await?);
             }
             "!gh" => return self.gh_task(t.user, t.channel, args).await,
@@ -1844,11 +1917,11 @@ impl Bot {
             | "!implementation" | "!own_repo" | "!digest" | "!diagnose" | "!browse"
             | "!investigate_issue" | "!issue_fix" | "!harness" | "!post" | "!canvas" | "!mail"
             | "!mail_threads" | "!mail_attachment" | "!email_file" | "!email" | "!reply_email"
-            | "!emoji" | "!append" | "!file" | "!compare" | "!teach" | "!tune" | "!improve"
-            | "!apply" | "!rollback" | "!usage" | "!slack" | "!brief" | "!background"
-            | "!status" | "!ban" | "!bans" | "!unban" | "!run" | "!fix" | "!restore"
-            | "!checkpoint" | "!watch_issue" | "!watch_deploy" | "!stop_watch" | "!repo"
-            | "!watch" | "!unwatch" | "!review" | "!issue" => {
+            | "!emoji" | "!canvas_replace" | "!canvas_after" | "!append" | "!file" | "!compare"
+            | "!teach" | "!tune" | "!improve" | "!apply" | "!rollback" | "!usage" | "!slack"
+            | "!brief" | "!background" | "!status" | "!ban" | "!bans" | "!unban" | "!run"
+            | "!fix" | "!restore" | "!checkpoint" | "!watch_issue" | "!watch_deploy"
+            | "!stop_watch" | "!repo" | "!watch" | "!unwatch" | "!review" | "!issue" => {
                 if !self.privileged(t.user, t.channel) {
                     if !owner {
                         self.db.count(&format!("denied:{}", now() / DAY), DAY)?;
@@ -1888,7 +1961,7 @@ impl Bot {
                             ],
                         ));
                     }
-                    "!post" | "!canvas" | "!append" => {
+                    "!post" | "!canvas" | "!canvas_replace" | "!canvas_after" | "!append" => {
                         let (preview, key) = self.draft(t.channel, cmd, args).await?;
                         return Ok((
                             preview,

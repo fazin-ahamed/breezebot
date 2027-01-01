@@ -174,6 +174,31 @@ fn catalog(prompt: &str, owner_dm: bool, projects: bool, has_context: bool) -> V
         ),
         _ => (),
     }
+    if asks(&["canvas"]) {
+        add(
+            "list_canvases",
+            "Find canvases shared here by title keyword or empty query. Read one from the returned IDs next.",
+        );
+    }
+    if asks(&[
+        "shared files",
+        "channel files",
+        "slack files",
+        "files here",
+        "files shared",
+        "file uploads",
+    ]) {
+        add(
+            "list_files",
+            "List files shared here by title keyword, or empty for recent uploads. Metadata only.",
+        );
+    }
+    if asks(&["emoji", "emote"]) {
+        add(
+            "search_emojis",
+            "Find real Slack custom emoji by short name or keyword.",
+        );
+    }
     if asks(&["skill", "workflow", "template"]) {
         add(
             "read_skill",
@@ -212,7 +237,7 @@ fn scoped_readers(topic: &str, owner_dm: bool, owner: bool, dm: bool, context: b
 
 fn discovery(owner: bool, dm: bool) -> Value {
     let mut topics = String::from(
-        "Find readers for thread history, message links, channel details, skills, YSWS",
+        "Find readers for thread history, message links, channel details, skills, YSWS, emoji, files, canvases",
     );
     if !dm {
         topics.push_str(", discussions, pins, bookmarks");
@@ -239,6 +264,7 @@ fn discover(query: &str, owner: bool, dm: bool) -> Vec<Value> {
         ("channel", "channel info"),
         ("search", "search slack"),
         ("public", "search slack"),
+        ("files", "shared files"),
         ("pins", "channel pins"),
         ("bookmark", "channel bookmarks"),
         ("source", "your source"),
@@ -272,6 +298,10 @@ fn name_for_display(name: &str) -> &'static str {
         "ask_specialist" => "Second opinion",
         "inspect_build" => "Deployed source",
         "read_thread" => "Thread history",
+        "list_files" => "Slack files",
+        "list_canvases" => "Shared canvases",
+        "read_canvas" => "Reading canvas",
+        "search_emojis" => "Workspace emoji",
         "read_pins" => "Pinned messages",
         "read_bookmarks" => "Channel bookmarks",
         "list_threads" => "Recent threads",
@@ -306,6 +336,13 @@ impl Bot {
             "invalid query"
         );
         match name {
+            "search_emojis" => self.workspace_emoji(query).await,
+            "list_files" | "list_canvases" => {
+                let rows = self
+                    .shared_files(&channel, query, name == "list_canvases")
+                    .await?;
+                Ok(json!({"sample":50,"matches":rows.iter().take(12).collect::<Vec<_>>(),"more":rows.len()>12}).to_string())
+            }
             "ysws_lookup" => self.programs(query).await,
             "inspect_build" if self.privileged(&user, &channel) => identity::implementation(query),
             "get_channel_info" => {
@@ -697,6 +734,7 @@ impl Bot {
         // still goes through the same per-feature and monthly reservations.
         let mut session = runtime::Session::new(&mut params)?;
         let mut discovered = false;
+        let mut canvases = Vec::<String>::new();
         let mut used = std::collections::HashSet::<(String, String)>::new();
         for round in 0..=6 {
             let limit = if repo.as_ref().is_some_and(repository::Repo::searchable) {
@@ -803,6 +841,10 @@ impl Bot {
                         self.metric("specialist");
                         self.ai(json!(query),"Independently solve or check the supplied subproblem. Give concise evidence, assumptions, counterexamples and a test if applicable. No tools. Never claim external verification or execution.",Work::Chat).await
                     }
+                    ("read_canvas", _) => {
+                        ensure!(canvases.iter().any(|id| id == query), "unlisted canvas");
+                        self.canvas_read(&channel, "!read_canvas", query).await
+                    }
                     ("read_repo", Some(opened)) => opened.read(self, query).await,
                     ("search_repo", Some(opened)) => opened.search(self, query).await,
                     _ => self.read_tool(name, query, token, repo_task).await,
@@ -840,6 +882,21 @@ impl Bot {
                     } else {
                         result.push_str(" The linked repository could not be opened publicly.");
                     }
+                }
+            }
+            if name == "list_canvases" && !failed {
+                let files: Value = serde_json::from_str(&result)?;
+                canvases = files["matches"]
+                    .as_array()
+                    .context("canvas results")?
+                    .iter()
+                    .map(|row| s(&row[0]).to_owned())
+                    .collect();
+                if !canvases.is_empty() {
+                    params["tools"] = json!([reader(
+                        "read_canvas",
+                        "Read one shared canvas from the returned matches. Query its exact file ID."
+                    )]);
                 }
             }
             if name == "list_threads"

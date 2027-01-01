@@ -312,3 +312,165 @@ mod tests {
         Ok(())
     }
 }
+
+// A workspace can have tens of thousands of emoji. Borrow each URL only
+// while decoding, then keep one newline-delimited name index for the team.
+fn directory(bytes: &[u8]) -> Result<String> {
+    use serde_json::value::RawValue;
+    let data: HashMap<&str, &RawValue> = serde_json::from_slice(bytes)?;
+    ensure!(
+        data.get("ok").is_some_and(|v| v.get() == "true"),
+        "emoji list unavailable"
+    );
+    let entries: HashMap<String, &RawValue> =
+        serde_json::from_str(data.get("emoji").context("emoji map")?.get())?;
+    let mut names = entries
+        .into_keys()
+        .filter(|n| name(n).is_ok_and(|clean| clean == n))
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    Ok(names.join("\n"))
+}
+
+impl Bot {
+    pub(crate) async fn workspace_emoji(&self, term: &str) -> Result<String> {
+        let term = term.to_ascii_lowercase();
+        let words = term.split_whitespace().collect::<Vec<_>>();
+        ensure!(!words.is_empty() && term.len() <= 48, "invalid emoji query");
+        let key = "directory:emoji";
+        let _guard = self.flight(key).await;
+        let cached = self.db.get(key)?;
+        let fresh;
+        let names = if let Some(v) = cached.as_str() {
+            v
+        } else {
+            if self.db.get("directory:emoji-retry")? == true {
+                return Err(notice("Slack emoji are temporarily unavailable."));
+            }
+            self.db.put("directory:emoji-retry", &json!(true), 120)?;
+            let bytes = if cfg!(test) && self.token == "fake" {
+                serde_json::to_vec(&self.db.get("fixture:emoji.list")?)?
+            } else {
+                let response = self
+                    .http
+                    .get("https://slack.com/api/emoji.list")
+                    .bearer_auth(&self.token)
+                    .timeout(Duration::from_secs(15))
+                    .send()
+                    .await?;
+                tools::response_bytes(response, "Slack", 12 * 1024 * 1024).await?
+            };
+            fresh = tokio::task::spawn_blocking(move || directory(&bytes)).await??;
+            self.db.put(key, &json!(fresh), 3600)?;
+            &fresh
+        };
+        let mut matches = names
+            .lines()
+            .filter(|n| words.iter().all(|w| n.contains(w)))
+            .collect::<Vec<_>>();
+        matches.sort_unstable_by_key(|n| (*n != term, !n.starts_with(words[0]), n.len(), *n));
+        Ok(matches
+            .into_iter()
+            .take(8)
+            .map(|s| format!(":{s}:"))
+            .collect::<Vec<_>>()
+            .join("  "))
+    }
+
+    pub(crate) async fn post_emoji_text(
+        &self,
+        channel: &str,
+        thread: &str,
+        text: &str,
+    ) -> Result<()> {
+        self.slack(
+            "chat.postMessage",
+            json!({"channel":channel,"thread_ts":thread,"text":text,
+            "blocks":[{"type":"section","text":{"type":"mrkdwn","verbatim":true,"text":text}}],
+            "unfurl_links":false,"unfurl_media":false}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn reaction(
+        &self,
+        channel: &str,
+        root: &str,
+        current: &str,
+        cmd: &str,
+        args: &str,
+    ) -> Result<Option<String>> {
+        if cmd == "!reactions" {
+            let data = self
+                .slack("reactions.get", json!({"channel":channel,"timestamp":root}))
+                .await?;
+            let msg = &data["message"];
+            ensure!(
+                msg["ts"] == root && (data["channel"].is_null() || data["channel"] == channel),
+                "wrong message"
+            );
+            let counts = msg["reactions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| {
+                    Some(format!(
+                        ":{}: × {}",
+                        name(s(&r["name"])).ok()?,
+                        r["count"].as_u64()?
+                    ))
+                })
+                .take(24)
+                .collect::<Vec<_>>();
+            return Ok(Some(if counts.is_empty() {
+                "no reactions on the original message yet.".into()
+            } else {
+                counts.join("  ")
+            }));
+        }
+        let (emoji, target) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+        let emoji = name(emoji)?;
+        let target = target
+            .trim()
+            .strip_prefix("on ")
+            .or_else(|| target.trim().strip_prefix("from "))
+            .unwrap_or(target.trim());
+        let ts = match target.trim_end_matches(['.', '?']) {
+            "" if cmd == "!unreact" => root.to_owned(),
+            "" | "this" | "this message" => current.to_owned(),
+            "the original message" | "the first message" | "the thread" | "the parent" => {
+                root.to_owned()
+            }
+            link => {
+                let link = link
+                    .trim_matches(['<', '>'])
+                    .split(['|', '?'])
+                    .next()
+                    .unwrap_or("");
+                let digits = link
+                    .strip_prefix(&format!("{}archives/{channel}/p", self.workspace))
+                    .unwrap_or("");
+                if !(7..=18).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Err(notice(
+                        "Choose this message, the original message or a message link from this conversation.",
+                    ));
+                }
+                let (secs, micros) = digits.split_at(digits.len() - 6);
+                format!("{secs}.{micros}")
+            }
+        };
+        let method = if cmd == "!react" {
+            "reactions.add"
+        } else {
+            "reactions.remove"
+        };
+        self.slack(
+            method,
+            json!({"channel":channel,"timestamp":ts,"name":emoji}),
+        )
+        .await?;
+        Ok(None)
+    }
+}
