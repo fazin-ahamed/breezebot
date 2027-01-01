@@ -24,11 +24,13 @@ mod observations;
 mod programs;
 mod projects;
 mod reflection;
+mod relay;
 mod reminders;
 mod repository;
 mod research;
 mod runtime;
 mod schedule;
+mod semantic;
 mod store;
 mod stream;
 #[cfg(test)]

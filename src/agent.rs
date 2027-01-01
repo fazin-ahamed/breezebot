@@ -65,7 +65,7 @@ impl Bot {
     }
 }
 
-pub const CAPABILITIES: &str = "Breezy offers DM jobs, skills, searchable personal and thread memories, background note review, local exports and owner-only admin at /admin. Breezy handles explanations, writing, planning, debugging, web search, thread recaps, DM reminders and images (GPT-Image 2.6 Flare, 20 attempts/month shared). Ask before following unmentioned replies. Read public GitHub projects directly. Owner requests can search read-only public clones in Instabox. Shell commands and GitHub writes require owner DMs.";
+pub const CAPABILITIES: &str = "Breezy can preview “dm @member message” in DMs and send after confirmation as the requester via Breezy. Breezy offers DM jobs, skills, searchable personal and thread memories, background note review, local exports and owner-only admin at /admin. Breezy handles explanations, writing, planning, debugging, web search, thread recaps, DM reminders and images (GPT-Image 2.6 Flare, 20 attempts/month shared). Ask before following unmentioned replies. Read public GitHub projects directly. Owner requests can search read-only public clones in Instabox. Shell commands and GitHub writes require owner DMs.";
 
 // Keep the last exchange for references. Pull in earlier pairs on topic overlap,
 // or retain the full bounded history when synthesizing across turns.

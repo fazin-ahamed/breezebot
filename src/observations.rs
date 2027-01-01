@@ -1,5 +1,7 @@
 use crate::*;
 
+pub const NO_MATCH: &str = "no matching notes in this thread.";
+
 fn safe(text: &str) -> bool {
     (4..=360).contains(&text.len())
         && !text.contains(['\n', '?', '<', '>', '@'])
@@ -189,21 +191,30 @@ impl Bot {
             {
                 continue;
             }
-            if !access.contains_key(&author) {
-                access.insert(
-                    author.clone(),
-                    self.thread_access(channel, thread, &author, &watch)?.0
-                        && self.db.get(&format!("learning:{author}"))? != false
-                        && self.db.get(&format!("observing:{author}"))? != false,
-                );
-            }
             if channel.starts_with('D') && author != requester {
                 continue;
             }
-            if !access[&author] || !seen.insert(normalized) {
+            if !access.contains_key(&author) {
+                let (allowed, cutoff) = self.thread_access(channel, thread, &author, &watch)?;
+                access.insert(
+                    author.clone(),
+                    (
+                        allowed
+                            && self.db.get(&format!("learning:{author}"))? != false
+                            && self.db.get(&format!("observing:{author}"))? != false,
+                        cutoff,
+                    ),
+                );
+            }
+            let (allowed, cutoff) = &access[&author];
+            let superseded = row["replaced_by"].is_string();
+            if !allowed
+                || (cutoff.is_string() && !thread::newer(s(&row["ts"]), s(cutoff)))
+                || (cmd == "recall" && superseded)
+                || !seen.insert(normalized)
+            {
                 continue;
             }
-            let superseded = row["replaced_by"].is_string();
             let kind = if superseded {
                 "superseded"
             } else {
@@ -215,9 +226,6 @@ impl Bot {
                 format!(" · {kind}")
             };
             if cmd == "recall" {
-                if superseded {
-                    continue;
-                }
                 shown.push(format!("[{} at {}{tag}] {body}", author, s(&row["ts"])));
                 if shown.len() == if all { 6 } else { 3 } {
                     break;
@@ -246,7 +254,7 @@ impl Bot {
         if search {
             self.metric("memory_searches");
             if shown.is_empty() {
-                return Ok("no matching notes in this thread.".into());
+                return Ok(NO_MATCH.into());
             }
         }
         if shown.is_empty() {

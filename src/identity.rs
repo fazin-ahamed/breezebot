@@ -44,6 +44,8 @@ const MODULES: &[(&str, &str)] = source_map!(
     "repository.rs",
     "repo_scan.py",
     "reflection.rs",
+    "relay.rs",
+    "semantic.rs",
     "reminders.rs",
     "schedule.rs",
     "store.rs",

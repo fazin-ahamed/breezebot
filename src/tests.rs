@@ -4278,3 +4278,381 @@ async fn ordinary_chat_auto_observes_without_a_memory_command() -> Result<()> {
     assert_eq!(data.matches(msg).count(), 1, "{data}");
     Ok(())
 }
+
+fn relay_setup() -> Result<Arc<Bot>> {
+    let b = fixture();
+    for (id, name) in [("UOTHER", "Alex"), ("UTHIRD", "Lee")] {
+        b.db.put(
+            &format!("fixture:users.info:{id}"),
+            &json!({"user":{"id":id,"team_id":b.team,"deleted":false,"is_bot":false,"name":name}}),
+            DAY,
+        )?;
+    }
+    b.db.put(
+        "fixture:conversations.open",
+        &json!({"channel":{"id":"DDEST1"}}),
+        DAY,
+    )?;
+    Ok(b)
+}
+
+fn direct(user: &str, ts: &str, text: &str) -> Value {
+    json!({"event":{"user":user,"type":"message","channel":"DTEST1","ts":ts,"text":text}})
+}
+
+#[tokio::test]
+async fn relay_binds_signed_sender_recipient_and_exact_body_once() -> Result<()> {
+    let b = relay_setup()?;
+    b.handle(&direct(
+        "UOTHER",
+        "1.1",
+        "please dm <@UTHIRD>: ready &amp; shipped",
+    ))
+    .await?;
+    let preview = b.db.take("mock:chat.postMessage")?;
+    assert_eq!(
+        preview["blocks"][1]["text"]["text"], "ready & shipped",
+        "{preview}"
+    );
+    assert!(b.db.get("mock:conversations.open")?.is_null() && b.db.get("mock:ai")?.is_null());
+    let key = &preview["blocks"][2]["elements"][0]["value"];
+    let click = |u: &str, c: &str| json!({"type":"block_actions","user":{"id":u},"channel":{"id":c},"message":{"ts":"999.1"},"actions":[{"action_id":"relay_send","value":key}]});
+    b.handle(&click("UOWNER", "DTEST1")).await?;
+    b.handle(&click("UOTHER", "DWRONG")).await?;
+    assert!(b.db.get("mock:chat.postMessage")?.is_null());
+    b.handle(&click("UOTHER", "DTEST1")).await?;
+    assert_eq!(b.db.take("mock:conversations.open")?["users"], "UTHIRD");
+    let posted = b.db.take("mock:chat.postMessage")?;
+    assert_eq!(posted["channel"], "DDEST1");
+    assert_eq!(posted["username"], "Alex via Breezy");
+    assert_eq!(posted["blocks"][1], preview["blocks"][1]);
+    assert!(s(&posted["text"]).contains("UOTHER"));
+    assert_eq!(posted["mrkdwn"], false);
+    b.handle(&click("UOTHER", "DTEST1")).await?;
+    assert!(
+        b.db.get("mock:conversations.open")?.is_null()
+            && b.db.get("mock:chat.postMessage")?.is_null()
+    );
+    assert!(b.db.get("history:DTEST1:1.1:UOTHER")?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn relay_discards_and_rechecks_mutes_profiles_and_consent() -> Result<()> {
+    for mode in ["cancel", "mute", "stranger", "optout", "renamed", "stop"] {
+        let b = relay_setup()?;
+        b.handle(&direct(
+            "UOTHER",
+            "1.1",
+            "send as me to <@UTHIRD> check this",
+        ))
+        .await?;
+        let preview = b.db.take("mock:chat.postMessage")?;
+        let key = s(&preview["blocks"][2]["elements"][0]["value"]);
+        assert!(!key.is_empty());
+        match mode {
+            "mute" => b.handle(&direct("UTHIRD", "1.2", "stop relay DMs")).await?,
+            "optout" => b.set_consent("UOTHER", false)?,
+            "stop" => {
+                b.db.put("stopped", &json!(true), DAY)?;
+            }
+            "stranger" | "renamed" => {
+                let mut p = b.db.get("fixture:users.info:UTHIRD")?;
+                if mode == "stranger" {
+                    p["user"]["is_stranger"] = json!(true);
+                } else {
+                    p["user"]["name"] = json!("Changed");
+                }
+                b.db.put("fixture:users.info:UTHIRD", &p, DAY)?;
+            }
+            _ => (),
+        }
+        b.db.take("mock:chat.postMessage")?;
+        b.finish_relay("UOTHER", "DTEST1", key, "999.1", mode != "cancel")
+            .await?;
+        assert!(b.db.get("mock:chat.postMessage")?.is_null(), "{mode}");
+    }
+    Ok(())
+}
+
+fn vectors(axes: &[usize]) -> Value {
+    let mut data = vec![];
+    for (index, axis) in axes.iter().enumerate().rev() {
+        let mut v = vec![0.; 256];
+        v[*axis] = 1.;
+        data.push(json!({"index":index,"embedding":v}));
+    }
+    json!({"data":data})
+}
+
+#[tokio::test]
+async fn semantic_search_scopes_reuses_and_invalidates_vectors() -> Result<()> {
+    let b = fixture();
+    let key = "memo:UA:a";
+    b.db.put(key, &json!({"id":"a","text":"We travel by train"}), DAY)?;
+    b.db.put(
+        "memo:UA:b",
+        &json!({"id":"b","text":"Unrelated budget"}),
+        DAY,
+    )?;
+    b.db.put("memo:UB:c", &json!({"id":"c","text":"another user"}), DAY)?;
+    b.db.put("fixture:vectors", &vectors(&[0, 0, 1]), DAY)?;
+    b.handle(&direct(
+        "UA",
+        "1.1",
+        "search my memories for transportation",
+    ))
+    .await?;
+    let posted = b.db.take("mock:chat.postMessage")?.to_string();
+    assert!(
+        posted.contains("travel by train") && !posted.contains("budget"),
+        "{posted}"
+    );
+    let params = b.db.take("mock:vectors")?;
+    assert_eq!(params["input"].as_array().unwrap().len(), 3);
+    assert!(!params.to_string().contains("another user"));
+    assert_eq!(b.db.note_vector(key)?.unwrap().len(), 256);
+    b.db.put("fixture:vectors", &vectors(&[0]), DAY)?;
+    b.handle(&direct("UA", "1.2", "search my memories for commuting"))
+        .await?;
+    assert_eq!(b.db.take("mock:vectors")?["input"], json!(["commuting"]));
+    b.handle(&direct("UA", "1.3", "search my memories for train"))
+        .await?;
+    assert!(b.db.take("mock:vectors")?.is_null());
+    b.db.put(key, &json!({"id":"a","text":"We fly"}), DAY)?;
+    assert!(b.db.note_vector(key)?.is_none());
+    b.db.clear("memo:UA:")?;
+    assert!(b.db.note_vector("memo:UA:b")?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn semantic_thread_recall_excludes_obsolete_forgotten_and_foreign_notes() -> Result<()> {
+    let b = fixture();
+    for (channel, ts, user, body) in [
+        ("C1", "1.1", "UA", "forgotten"),
+        ("C1", "1.2", "UA", "obsolete"),
+        ("C2", "1.3", "UA", "private"),
+        ("C1", "1.4", "UB", "opted out"),
+        ("C1", "1.5", "UA", "Rail service"),
+    ] {
+        b.db.put(
+            &format!("obs:{channel}:1.0:{ts}:{user}"),
+            &json!({"id":ts,"ts":ts,"user":user,"body":body}),
+            DAY,
+        )?;
+    }
+    b.db.supersede("obs:C1:1.0:1.2:UA", "obs:C1:1.0:1.5:UA")?;
+    b.db.put("forgot:history:C1:1.0:UA", &json!("1.1"), DAY)?;
+    b.db.put("observing:UB", &json!(false), DAY)?;
+    b.db.put("fixture:vectors", &vectors(&[0, 0]), DAY)?;
+    b.handle(&mention("UA", "1.6", "search thread notes for transit"))
+        .await?;
+    assert_eq!(
+        b.db.take("mock:vectors")?["input"],
+        json!(["transit", "Rail service"])
+    );
+    assert!(
+        b.db.get("mock:chat.postMessage")?
+            .to_string()
+            .contains("/C1/p15")
+    );
+    b.db.put("access:memory", &json!("off"), DAY)?;
+    assert!(
+        b.semantic_recall("UA", "C1", "1.0", "transit", semantic::Scope::Thread)
+            .await?
+            .is_empty()
+    );
+    assert!(b.db.get("mock:vectors")?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Uses the configured OpenAI account with synthetic text only"]
+async fn live_synthetic_recall() -> Result<()> {
+    dotenvy::dotenv().ok();
+    let b = fixture();
+    b.db.put("fixture:live_vectors", &json!(true), DAY)?;
+    b.memory(
+        "UA",
+        "D1",
+        "!remember",
+        "Our production database is PostgreSQL.",
+    )?;
+    b.memory("UA", "D1", "!remember", "Ship the new logo on Thursday.")?;
+    let found = b
+        .semantic_recall(
+            "UA",
+            "D1",
+            "1.0",
+            "Which SQL engine powers the live service?",
+            semantic::Scope::Personal,
+        )
+        .await?;
+    assert!(
+        found.contains("PostgreSQL") && !found.contains("logo"),
+        "{found}"
+    );
+    assert!(b.usage_today()?["input"].as_u64().unwrap_or_default() > 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn visual_recall_uses_only_verified_dm_answer_excerpts() -> Result<()> {
+    let b = fixture();
+    let file = json!({"file":{"id":"F12345","user":"UA","url_private_download":"https://files.slack.com/files-pri/x","mimetype":"image/png","size":10,"is_external":false},"fixture_bytes":"private-image"});
+    b.db.put("fixture:files.info", &file, DAY)?;
+    b.db.put(
+        "fixture:ai",
+        &json!("The build failed on the linking step.\nSecond paragraph."),
+        DAY,
+    )?;
+    let mut event = direct("UA", "1.1", "explain this error");
+    event["event"]["files"] = json!([{"id":"F12345"}]);
+    b.handle(&event).await?;
+    let saved = b.db.get("visual:UA:DTEST1:1.1")?;
+    assert_eq!(saved["excerpt"], "The build failed on the linking step.");
+    assert!(
+        !saved.to_string().contains("private-image") && !saved.to_string().contains("files.slack")
+    );
+    let prompt = "what failed in my previous screenshot?";
+    b.handle(&direct("UA", "2.1", prompt)).await?;
+    let input = b.db.get("mock:input")?.to_string();
+    assert!(
+        input.contains("linking step") && !input.contains("image_url"),
+        "{input}"
+    );
+    assert!(
+        b.visual_context("UB", "DTEST1", "1.1", prompt)
+            .await?
+            .is_empty()
+    );
+    assert!(
+        b.visual_context("UA", "C1", "1.1", prompt)
+            .await?
+            .is_empty()
+    );
+    b.project("UA", "work on project portal")?;
+    assert!(
+        b.visual_context("UA", "DTEST1", "1.1", prompt)
+            .await?
+            .is_empty()
+    );
+    b.project("UA", "end project focus")?;
+    b.db.take("fixture:files.info")?;
+    assert!(
+        b.visual_context("UA", "DTEST1", "1.1", prompt)
+            .await?
+            .is_empty()
+    );
+    b.memory("UA", "DTEST1", "!clear_memory", "")?;
+    assert_eq!(b.db.live_count("visual:UA:")?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn paraphrased_followup_uses_semantic_notes_with_preferences_and_falls_back() -> Result<()> {
+    let b = fixture();
+    b.db.put("fixture:ai", &json!("Use rail."), DAY)?;
+    b.db.put(
+        "memo:UA:a",
+        &json!({"id":"a","text":"I prefer concise answers"}),
+        DAY,
+    )?;
+    b.db.put(
+        "memo:UA:b",
+        &json!({"id":"b","text":"Take the train from Brussels"}),
+        DAY,
+    )?;
+    b.db.put("fixture:vectors", &vectors(&[0, 1, 0]), DAY)?;
+    b.handle(&direct("UA", "1.1", "How are we getting there again?"))
+        .await?;
+    let input = b.db.take("mock:input")?.to_string();
+    assert!(
+        input.contains("train from Brussels") && input.contains("concise answers"),
+        "{input}"
+    );
+    b.db.take("mock:vectors")?;
+    b.db.put(
+        "fixture:vectors",
+        &json!({"data":[{"index":0,"embedding":[0]}]}),
+        DAY,
+    )?;
+    b.handle(&direct("UA", "2.2", "What was our departure city?"))
+        .await?;
+    assert!(!b.db.get("mock:input")?.to_string().contains("Brussels"));
+    assert!(b.db.take("mock:vectors")?.is_object());
+    b.handle(&direct("UA", "3.3", "how do dunes form?")).await?;
+    assert!(b.db.get("mock:vectors")?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn relay_rejects_self_bots_external_and_excess_messages() -> Result<()> {
+    let b = relay_setup()?;
+    for target in ["UOTHER", "UBOT123", "USLACKBOT", "UUNKNOWN"] {
+        assert!(
+            b.preview_relay("UOTHER", "DTEST1", "1.1", &format!("<@{target}> hi"))
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        b.preview_relay("UOTHER", "C1111", "1.1", "<@UTHIRD> hi")
+            .await
+            .is_err()
+    );
+    assert!(
+        b.preview_relay("UOTHER", "DTEST1", "1.1", "<@UTHIRD> api key=example")
+            .await
+            .is_err()
+    );
+    let profile = b.db.get("fixture:users.info:UTHIRD")?;
+    let mut other = profile.clone();
+    other["user"]["team_id"] = json!("T0001");
+    b.db.put("fixture:users.info:UTHIRD", &other, DAY)?;
+    assert!(
+        b.preview_relay("UOTHER", "DTEST1", "1.1", "<@UTHIRD> hi")
+            .await
+            .is_err()
+    );
+    b.db.put("fixture:users.info:UTHIRD", &profile, DAY)?;
+    assert_eq!(b.db.live_count("input:relay:")?, 0);
+    for attempt in 1..=4 {
+        b.preview_relay("UOTHER", "DTEST1", "1.1", "<@UTHIRD> hello")
+            .await?;
+        let draft = b.db.take("mock:chat.postMessage")?;
+        let key = s(&draft["blocks"][2]["elements"][0]["value"]);
+        b.finish_relay("UOTHER", "DTEST1", key, "999.1", true)
+            .await?;
+        assert_eq!(
+            b.db.take("mock:chat.postMessage")?.is_object(),
+            attempt <= 3
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn semantic_recall_pauses_under_budget_pressure_and_ignores_secrets() -> Result<()> {
+    let b = fixture();
+    b.memory("UA", "D1", "!remember", "The demo is on Friday.")?;
+    b.memory("UA", "D1", "!remember", "private token=example")?;
+    let search =
+        |q: &'static str| b.semantic_recall("UA", "D1", "1.0", q, semantic::Scope::Personal);
+    search("password reset").await?;
+    assert!(b.db.get("mock:vectors")?.is_null());
+    search("showcase").await?;
+    assert_eq!(
+        b.db.take("mock:vectors")?["input"],
+        json!(["showcase", "The demo is on Friday."])
+    );
+    b.db.put(&b.db.month()?, &json!(21_000_000), DAY)?;
+    search("showcase").await?;
+    assert!(b.db.get("mock:vectors")?.is_null());
+    assert!(
+        b.memory("UA", "D1", "!memories", "demo")?
+            .contains("Friday")
+    );
+    Ok(())
+}

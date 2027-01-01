@@ -146,6 +146,14 @@ impl Bot {
             if let Some(cursor) = params["cursor"].as_str() {
                 return self.db.get(&format!("fixture:{method}:{cursor}"));
             }
+            if method == "users.info" {
+                let fixture = self
+                    .db
+                    .get(&format!("fixture:{method}:{}", s(&params["user"])))?;
+                if !fixture.is_null() {
+                    return Ok(fixture);
+                }
+            }
             let response = self.db.get(&format!("fixture:{method}"))?;
             if !response.is_null() {
                 return Ok(response);

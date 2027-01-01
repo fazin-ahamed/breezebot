@@ -89,6 +89,7 @@ impl Bot {
                     self.db
                         .clear_glob(&format!("input:observer:D*:*:*:{user}"))?;
                     self.db.project_observations(user, name, true)?;
+                    self.db.clear_project_images(user, name)?;
                     if self.db.get(&focus)? == name {
                         self.db.take(&focus)?;
                     }

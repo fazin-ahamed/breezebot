@@ -84,6 +84,7 @@ impl Bot {
                     self.db.clear("staged:")?;
                     self.db.clear("offer:")?;
                     self.db.clear("input:gh-draft:")?;
+                    self.db.clear("input:relay:")?;
                     self.db.clear("input:device:")?;
                     for prefix in ["pr:", "outbox:", "strategy:pending", "consent:", "job:"] {
                         self.db.clear(prefix)?;

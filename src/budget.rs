@@ -12,6 +12,12 @@ pub const IMAGE_BUDGET: i64 = 1_500_000;
 pub const BUFFER: i64 = 1_250_000;
 
 fn estimate(params: &Value, result: Option<&Value>, request_bytes: usize) -> i64 {
+    if params["model"] == semantic::MODEL {
+        let tokens = result
+            .and_then(|v| v["usage"]["prompt_tokens"].as_u64())
+            .unwrap_or(request_bytes as u64);
+        return tokens.div_ceil(50).max(1) as i64;
+    }
     if params["model"] == IMAGE_MODEL {
         // Text-only request, one square PNG. Retain the reservation on incomplete usage.
         let usage = result.map(|r| &r["usage"]);
@@ -160,6 +166,12 @@ impl Bot {
     pub async fn call_provider(&self, params: &Value, feature: &str) -> Result<Value> {
         self.permitted(feature)?;
         let _ = control::RUN.try_with(|r| self.trace(&r.key, "running", Some(feature)));
+        let embedding = params["model"] == semantic::MODEL;
+        #[cfg(test)]
+        if embedding && self.token == "fake" && self.db.get("fixture:live_vectors")? != true {
+            self.db.put("mock:vectors", params, DAY)?;
+            return self.db.get("fixture:vectors");
+        }
         #[cfg(test)]
         if self.token == "fake"
             && let Some(text) = self.db.get("fixture:ai")?.as_str()
@@ -178,7 +190,9 @@ impl Bot {
         let key = required("OPENAI_API_KEY").map_err(|_| notice("OpenAI isn't configured yet."))?;
         let decision = params["model"] == "gpt-6-luna";
         let image = params["model"] == IMAGE_MODEL;
-        let (endpoint, timeout, max) = if decision {
+        let (endpoint, timeout, max) = if embedding {
+            ("embeddings", 4, 500_000)
+        } else if decision {
             ("decisions", 3, 64_000)
         } else if image {
             ("images/generations", 180, 12_000_000)
@@ -218,10 +232,13 @@ impl Bot {
             value=fetch=>value,
             _=async {loop {tokio::time::sleep(Duration::from_millis(350)).await;if self.cancelled(){break;}}}=>return Err(notice("Cancelled.")),
         };
-        let Ok(data) = result else {
+        let Ok(mut data) = result else {
             self.metric("provider_errors");
             return result;
         };
+        if embedding && data["usage"]["prompt_tokens"].is_u64() {
+            data["usage"]["input_tokens"] = data["usage"]["prompt_tokens"].clone();
+        }
         let actual = estimate(params, Some(&data), request_bytes);
         self.bill_feature(&month, actual - reserve, image, false, feature)?;
         if !decision && !image {

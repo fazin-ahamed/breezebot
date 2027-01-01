@@ -146,7 +146,7 @@ impl Bot {
         let paused = self.db.get(&format!("learning:{user}"))? == false;
         let mode = if paused { "paused" } else { "on" };
         blocks.extend([json!({"type":"divider"}),header("Your memory"),
-            section(&format!("{total} of 24 saved · learning {mode}\nPersonal notes stay in DMs. Thread notes can be selected in the background. Say “show thread notes” to review them. Link format and thread-reading preferences apply to your requests everywhere. DM “remember that …” to add a note or “clear my memories” to start over."))]);
+            section(&format!("{total} of 24 saved · learning {mode}\nPersonal notes stay in DMs. With learning on, I can recall short excerpts of my DM image replies for a week. Thread notes can be selected in the background. Say “show thread notes” to review them. Link format and thread-reading preferences apply to your requests everywhere. DM “remember that …” to add a note or “clear my memories” to start over."))]);
         let mut controls = vec![if paused {
             button("learn_on", "Resume learning", "on")
         } else {

@@ -172,6 +172,7 @@ impl Bot {
                         | "!reply_email"
                         | "!profile_email"
                         | "!post_as_me"
+                        | "!relay"
                         | "!private_search"
                         | "!dm_search"
                         | "!memory"

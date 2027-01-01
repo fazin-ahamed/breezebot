@@ -249,6 +249,8 @@ impl Bot {
         if !allow {
             self.db.take(&self.permission_key(user))?;
             self.forget_github(user)?;
+            self.db.clear(&format!("visual:{user}:"))?;
+            self.db.clear(&format!("input:relay:{user}:"))?;
             self.db.clear_glob(&format!("obs:*:*:*:{user}"))?;
             self.db
                 .clear_glob(&format!("input:observer:*:*:*:{user}"))?;

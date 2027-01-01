@@ -24,6 +24,7 @@ pub struct Progress {
     pub ts: Option<String>,
     pub tokens: u64,
     pub repo: Option<String>,
+    pub image_file: Option<String>,
     steps: Vec<&'static str>,
     summary: Option<String>,
 }

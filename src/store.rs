@@ -51,6 +51,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT, expires INTEGER);
             CREATE INDEX IF NOT EXISTS expiry ON state(expires);
             PRAGMA recursive_triggers=ON;
+            CREATE TEMP TABLE note_vectors(key TEXT PRIMARY KEY, data BLOB);
             CREATE VIRTUAL TABLE temp.note_index USING fts5(body,content='',tokenize='porter unicode61');
             INSERT INTO note_index(rowid,body)
               SELECT rowid,coalesce(json_extract(value,'$.text'),json_extract(value,'$.body'))
@@ -64,11 +65,33 @@ impl Store {
             CREATE TEMP TRIGGER unindex_note AFTER DELETE ON main.state
               WHEN old.key GLOB 'memo:*' OR old.key GLOB 'obs:*'
               BEGIN
+                DELETE FROM note_vectors WHERE key=old.key;
                 INSERT INTO note_index(note_index,rowid,body)
                   VALUES('delete',old.rowid,coalesce(json_extract(old.value,'$.text'),json_extract(old.value,'$.body')));
               END;",
         )?;
         Ok(Self(Mutex::new(db)))
+    }
+
+    pub fn note_vector(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .query_row("SELECT data FROM note_vectors WHERE key=?", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn cache_note_vector(&self, key: &str, data: &[u8]) -> Result<()> {
+        let db = self.0.lock().unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO note_vectors VALUES (?,?)",
+            params![key, data],
+        )?;
+        db.execute("DELETE FROM note_vectors WHERE rowid IN (SELECT rowid FROM note_vectors ORDER BY rowid DESC LIMIT -1 OFFSET 512)",[])?;
+        Ok(())
     }
 
     pub fn prune(&self) -> Result<()> {
@@ -159,29 +182,8 @@ impl Store {
                 && !prefix.contains(['*', '?', '[', ']']),
             "invalid note scope"
         );
-        let mut words = intelligence::terms(query)
+        let mut words = intelligence::note_terms(query)
             .into_iter()
-            .filter(|w| {
-                w.len() <= 48
-                    && !matches!(
-                        w.as_str(),
-                        "did"
-                            | "was"
-                            | "have"
-                            | "from"
-                            | "about"
-                            | "remember"
-                            | "notes"
-                            | "memory"
-                            | "when"
-                            | "our"
-                            | "your"
-                            | "can"
-                            | "could"
-                            | "please"
-                            | "tell"
-                    )
-            })
             .collect::<Vec<_>>();
         words.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
         let expression = words
@@ -232,6 +234,13 @@ impl Store {
         Ok(result)
     }
 
+    pub fn clear_project_images(&self, user: &str, name: &str) -> Result<()> {
+        self.0.lock().unwrap().execute(
+            "DELETE FROM state WHERE key GLOB ? AND json_extract(value,'$.project')=?",
+            params![format!("visual:{user}:*"), name],
+        )?;
+        Ok(())
+    }
     pub fn clear(&self, prefix: &str) -> Result<()> {
         self.clear_glob(&format!("{prefix}*"))
     }

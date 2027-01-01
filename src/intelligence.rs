@@ -2,6 +2,35 @@ use crate::{tools::notice, *};
 use sha2::Digest;
 use std::collections::HashSet;
 
+pub const NO_MATCH: &str = "couldn’t find that in your saved DM notes.";
+
+pub fn note_terms(query: &str) -> HashSet<String> {
+    terms(query)
+        .into_iter()
+        .filter(|w| {
+            w.len() <= 48
+                && !matches!(
+                    w.as_str(),
+                    "did"
+                        | "was"
+                        | "have"
+                        | "from"
+                        | "about"
+                        | "remember"
+                        | "notes"
+                        | "memory"
+                        | "when"
+                        | "our"
+                        | "your"
+                        | "can"
+                        | "could"
+                        | "please"
+                        | "tell"
+                )
+        })
+        .collect()
+}
+
 fn label(name: &str) -> bool {
     (2..=32).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
@@ -158,7 +187,7 @@ impl Bot {
                 );
             }
             if hits.is_empty() {
-                return Ok("couldn’t find that in your saved DM notes.".into());
+                return Ok(NO_MATCH.into());
             }
             self.metric("memory_searches");
             return Ok(hits
@@ -304,7 +333,7 @@ impl Bot {
     }
 
     pub fn recalled(&self, user: &str, prompt: &str) -> Result<String> {
-        let q = terms(prompt);
+        let q = note_terms(prompt);
         let focus = self.db.get(&format!("focus:{user}"))?;
         let mut matches = Vec::new();
         let prefix = format!("memo:{user}:");
@@ -640,6 +669,7 @@ impl Bot {
             || self.db.get(&format!("memo:{user}:links"))?["value"] == "full URLs")
     }
     pub fn reset_learning(&self, user: &str) -> Result<()> {
+        self.db.clear(&format!("visual:{user}:"))?;
         self.db
             .clear_glob(&format!("input:observer:*:*:*:{user}"))?;
         self.db.take(&format!("focus:{user}"))?;

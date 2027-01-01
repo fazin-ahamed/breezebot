@@ -234,6 +234,10 @@ impl Bot {
             if mime.starts_with("image/") {
                 use base64::{Engine, engine::general_purpose::STANDARD};
                 visual = true;
+                if files.len() == 1 {
+                    let _ = control::RUN
+                        .try_with(|r| r.stream.lock().unwrap().image_file = Some(s(file).into()));
+                }
                 content.push(json!({"type":"input_image","detail":detail,"image_url":format!("data:{mime};base64,{}",STANDARD.encode(bytes))}));
             } else {
                 let data = String::from_utf8(bytes)
@@ -322,4 +326,124 @@ pub fn coverage(text: &str, count: usize) -> (usize, usize) {
         }
     }
     (linked, total)
+}
+
+// Keep a short, attributable excerpt of an answer the member already saw.
+// Never persist pixels, file URLs, OCR dumps or model-authored user facts.
+impl Bot {
+    fn visual_enabled(&self, user: &str, channel: &str) -> Result<bool> {
+        Ok(channel.starts_with('D')
+            && !self.cancelled()
+            && self.consented(user)?
+            && !self.banned(user)?
+            && self.db.get(&format!("learning:{user}"))? != false
+            && self.db.get(&format!("observing:{user}"))? != false
+            && self.permitted("memory").is_ok())
+    }
+
+    pub fn remember_visual(
+        &self,
+        user: &str,
+        channel: &str,
+        thread: &str,
+        ts: &str,
+        file: &str,
+        answer: &str,
+    ) -> Result<()> {
+        if !self.visual_enabled(user, channel)?
+            || !thread::newer(ts, "")
+            || projects::private(answer)
+            || answer.contains(['`', '<', '>', '@'])
+            || answer.contains("://")
+        {
+            return Ok(());
+        }
+        let excerpt = answer
+            .lines()
+            .map(str::trim)
+            .find(|l| l.len() >= 12 && l.len() <= 360 && !l.ends_with(':'));
+        let Some(excerpt) = excerpt else {
+            return Ok(());
+        };
+        let project = self.db.get(&format!("focus:{user}"))?;
+        let prefix = format!("visual:{user}:{channel}:");
+        self.db.put(
+            &format!("{prefix}{ts}"),
+            &json!({"ts":ts,"thread":thread,"project":project,"file":file,"excerpt":excerpt}),
+            7 * DAY,
+        )?;
+        let rows = self.db.list(&prefix)?;
+        for old in rows.iter().take(rows.len().saturating_sub(8)) {
+            self.db.take(&format!("{prefix}{}", s(&old["ts"])))?;
+        }
+        Ok(())
+    }
+
+    pub async fn visual_context(
+        &self,
+        user: &str,
+        channel: &str,
+        thread: &str,
+        query: &str,
+    ) -> Result<String> {
+        let q = query.to_ascii_lowercase();
+        let has = |words: &[&str]| {
+            q.split(|c: char| !c.is_alphanumeric())
+                .any(|w| words.contains(&w))
+        };
+        if !has(&[
+            "screenshot",
+            "image",
+            "photo",
+            "picture",
+            "diagram",
+            "chart",
+        ]) || !has(&[
+            "earlier",
+            "previous",
+            "last",
+            "sent",
+            "shared",
+            "uploaded",
+            "remember",
+            "again",
+            "before",
+            "that",
+            "yesterday",
+        ]) || !self.visual_enabled(user, channel)?
+        {
+            return Ok(String::new());
+        }
+        let project = self.db.get(&format!("focus:{user}"))?;
+        let prefix = format!("visual:{user}:{channel}:");
+        let mut rows = self.db.list(&prefix)?;
+        rows.retain(|r| r["project"] == project);
+        rows.sort_by_key(|r| r["thread"] == thread);
+        let Some(row) = rows.last() else {
+            return Ok(String::new());
+        };
+        let ts = s(&row["ts"]);
+        let file = s(&row["file"]);
+        let key = format!("{prefix}{ts}");
+        let info = self.slack("files.info", json!({"file":file})).await?;
+        let f = &info["file"];
+        if f["id"] != file
+            || f["user"] != user
+            || f["is_external"] != false
+            || f["mode"] == "tombstone"
+            || !s(&f["mimetype"]).starts_with("image/")
+            || !self.visual_enabled(user, channel)?
+            || self.db.get(&key)? != *row
+            || self.db.get(&format!("focus:{user}"))? != project
+        {
+            return Ok(String::new());
+        }
+        self.metric("visual_recalls");
+        Ok(format!(
+            "[Earlier image answer, unverified excerpt, not the pixels. {}archives/{channel}/p{}] {}",
+            self.workspace,
+            ts.replace('.', ""),
+            s(&row["excerpt"])
+        ))
+    }
 }

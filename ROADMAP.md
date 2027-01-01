@@ -30,6 +30,9 @@ The worker plans up to two read-only subtasks and checks the findings in a final
 
 ## Conversation and memory
 
+- Personal and thread note searches can fall back to semantic matching when keywords miss. The Rust implementation uses a temporary vector cache, SQLite source records and the existing memory budget. A live synthetic paraphrase test covers the embedding provider. DM image follow-ups reuse an excerpt only after rechecking Slack file ownership.
+- Member DMs use signed sender attribution and a one-use preview, following [Gorkie's Slack messaging flow](https://github.com/techwithanirudh/gorkie/blob/e48e66fcece847957f0247f38222663dec6dff16/src/mastra/tools/slack/post-message.ts). Delivery, replay, identity changes, limits and recipient opt-out are tested against simulated Slack responses.
+
 Breezy uses [Gorkie’s shared-thread approach](https://github.com/techwithanirudh/gorkie/blob/e48e66fcece847957f0247f38222663dec6dff16/src/mastra/prompts/slack.ts) with a four-exchange window, separate signed actors and a private preference store. The [voice reference](https://github.com/techwithanirudh/gorkie/blob/e48e66fcece847957f0247f38222663dec6dff16/src/mastra/prompts/personality.ts) informed shorter replies. Breezy uses English and keeps Slack mentions inert. Feedback is conversational. Personal memory has a private view in Slack Home. The owner can edit the public bio and monitor aggregate learning and read-tool counts without access to personal notes.
 
 The channel reader follows paged history and opens relevant replies. It also accepts a thread permalink and handles scoped follow-ups. A Slack rate limit pauses the affected conversation method across concurrent runs. The member feedback queue, correction handling and reversible context compaction run locally. The owner can see trial status and feedback without exporting other members’ messages.

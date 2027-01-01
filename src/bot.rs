@@ -7,10 +7,10 @@ use crate::{
 const CHAT: &str = agent::VOICE;
 const WEEK: i64 = 7 * DAY;
 
-fn button(action: &str, label: &str, value: &str) -> Value {
+pub(crate) fn button(action: &str, label: &str, value: &str) -> Value {
     json!({"type":"button","text":{"type":"plain_text","text":label},"action_id":action,"value":value})
 }
-fn section(text: &str) -> Value {
+pub(crate) fn section(text: &str) -> Value {
     json!({"type":"section","text":{"type":"plain_text","text":text,"emoji":false}})
 }
 fn split(text: &str) -> (&str, &str) {
@@ -79,6 +79,9 @@ pub(crate) fn route(prompt: &str) -> (&str, &str) {
     }
     let lower = request.to_ascii_lowercase();
     let bare = lower.trim_end_matches(['?', '!', '.', ' ']);
+    if let Some(args) = relay::request(&lower, request) {
+        return ("!relay", args);
+    }
     if let Some(start) = request.find("<@")
         && let Some((_, tail)) = request[start..].split_once('>')
         && matches!(
@@ -394,7 +397,7 @@ struct Turn<'a> {
 impl Bot {
     pub fn help(&self, owner: bool) -> String {
         let mut help = String::from(
-            "hey, i’m Breezy. say “Breezy, …” in a channel i’ve joined or DM me. say “stop” to interrupt me. try “what did we decide?”, “debug this” or “draw a tiny lighthouse”.\n\nanyone here can pick up the conversation. once you opt in, i can answer relevant follow-ups. change this in Home. say “leave this thread” to stop me. AI requests go to OpenAI, so keep secrets out.\n\nDM me “work on project NAME” for notes, “research in the background …” for a plan, or “project deadline in 2d …” for a reminder.\n\n!search · !debug · !join · !forget · !verify",
+            "hey, i’m Breezy. say “Breezy, …” in a channel i’ve joined or DM me. say “stop” to interrupt me. try “what did we decide?”, “debug this” or “draw a tiny lighthouse”.\n\nanyone here can pick up the conversation. once you opt in, i can answer relevant follow-ups. change this in Home. say “leave this thread” to stop me. AI requests go to OpenAI, so keep secrets out.\n\nDM me “dm @member your message” to preview a DM from you via Breezy. Try “work on project NAME” for notes, “research in the background …” for a plan, or “project deadline in 2d …” for a reminder.\n\n!search · !debug · !join · !forget · !verify",
         );
         if owner {
             help.push_str("\n\nin a DM, try “show my usage”, “search Slack for deadlines” or “review your mistakes”. use /breezy admin for the dashboard.")
@@ -604,6 +607,31 @@ impl Bot {
             }
             return self.post(channel, thread, &msg, vec![]).await;
         }
+        if dm
+            && matches!(
+                prompt.to_ascii_lowercase().as_str(),
+                "stop relay dms" | "allow relay dms"
+            )
+        {
+            let off = prompt.to_ascii_lowercase().starts_with("stop");
+            self.db.put(
+                &format!("relay-off:{user}"),
+                &json!(off),
+                i64::MAX - now() - DAY,
+            )?;
+            return self
+                .post(
+                    channel,
+                    thread,
+                    if off {
+                        "relay DMs muted. say “allow relay DMs” to undo."
+                    } else {
+                        "relay DMs allowed."
+                    },
+                    vec![],
+                )
+                .await;
+        }
         if !implicit && cmd == "!disable" {
             self.set_consent(user, false)?;
             for prefix in [
@@ -756,6 +784,15 @@ impl Bot {
         }
         if leaving || cmd == "!forget" {
             self.forget_waits(user, channel, thread)?;
+            if dm {
+                let prefix = format!("visual:{user}:{channel}:");
+                for row in self.db.list(&prefix)? {
+                    if row["thread"] == thread {
+                        self.db.take(&format!("{prefix}{}", s(&row["ts"])))?;
+                    }
+                }
+            }
+            self.db.clear(&format!("input:relay:{user}:{channel}:"))?;
             self.pending.lock().unwrap().remove(&history);
         }
         if leaving {
@@ -828,7 +865,9 @@ impl Bot {
             }
             return Ok(());
         }
-        if matches!(cmd, "!notes" | "!correct_note" | "!forget_note") {
+        if matches!(cmd, "!correct_note" | "!forget_note")
+            || (cmd == "!notes" && route(&prompt).1.is_empty())
+        {
             let _guard = self.flight(&format!("notes:{channel}:{thread}")).await;
             let result = self.thread_notes(channel, thread, user, cmd, route(&prompt).1)?;
             return self.deliver(channel, thread, &result, vec![], true).await;
@@ -1078,6 +1117,34 @@ impl Bot {
                 }
                 Err(e) => self.post(channel, thread, &explain(&e), vec![]).await,
             };
+        }
+        if cmd == "!notes" {
+            let query = route(prompt).1;
+            let mut result = self.thread_notes(channel, thread, user, cmd, query)?;
+            if result == observations::NO_MATCH
+                && let Ok(found) = self
+                    .semantic_recall(user, channel, thread, query, semantic::Scope::Thread)
+                    .await
+                && !found.is_empty()
+            {
+                result = found;
+            }
+            if self.cancelled() {
+                return Ok(());
+            }
+            return self.deliver(channel, thread, &result, vec![], true).await;
+        }
+        if cmd == "!relay" {
+            if implicit {
+                return Ok(());
+            }
+            if let Err(e) = self
+                .preview_relay(user, channel, thread, route(prompt).1)
+                .await
+            {
+                self.post(channel, thread, &explain(&e), vec![]).await?;
+            }
+            return Ok(());
         }
         // Resolve sensitive requests before channel routing, memory or model tools.
         if matches!(
@@ -1552,6 +1619,14 @@ impl Bot {
                         next["turns"] = Value::Array(rows);
                     }
                     self.db.put(&watch, &next, WEEK)?;
+                    if cmd == "!attachment"
+                        && channel.starts_with('D')
+                        && let Some(file) =
+                            control::RUN.with(|r| r.stream.lock().unwrap().image_file.take())
+                    {
+                        let _ =
+                            self.remember_visual(user, channel, thread, event_ts, &file, &answer);
+                    }
                     if plain
                         && !receipt.is_null()
                         && !uploaded
@@ -1740,7 +1815,23 @@ impl Bot {
             }
             "!remember" | "!memories" | "!clear_memory" | "!drop_memory" | "!edit_memory"
             | "!learn_on" | "!learn_off" => {
-                return plain(self.memory(t.user, t.channel, cmd, args)?);
+                let mut result = self.memory(t.user, t.channel, cmd, args)?;
+                if cmd == "!memories"
+                    && result == intelligence::NO_MATCH
+                    && let Ok(found) = self
+                        .semantic_recall(
+                            t.user,
+                            t.channel,
+                            t.thread,
+                            args,
+                            semantic::Scope::Personal,
+                        )
+                        .await
+                    && !found.is_empty()
+                {
+                    result = found;
+                }
+                return plain(result);
             }
             "!skills" | "!proposal" | "!capture" | "!accept_skill" | "!drop_skill" => {
                 return plain(self.skill_command(t.user, t.channel, &t.history, cmd, args)?);
@@ -2335,10 +2426,16 @@ mkdir -p "$HOME/{dir}" && cd "$HOME/{dir}" || exit 1
             instructions.push(' ');
             instructions.push_str(agent::CAPABILITIES);
         }
-        let notes = if t.channel.starts_with('D')
-            && matches!(work, Work::Quick | Work::Chat | Work::Deep)
-            && cmd != "!skill"
-        {
+        let use_memory = cmd != "!skill" && matches!(work, Work::Quick | Work::Chat | Work::Deep);
+        let dm_memory = use_memory && t.channel.starts_with('D');
+        let visual = if dm_memory {
+            self.visual_context(t.user, t.channel, t.thread, prompt)
+                .await
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let mut notes = if dm_memory {
             self.recalled(t.user, prompt)?
         } else {
             String::new()
@@ -2348,12 +2445,42 @@ mkdir -p "$HOME/{dir}" && cd "$HOME/{dir}" || exit 1
         } else {
             Value::Null
         };
-        let observations =
-            if cmd != "!skill" && matches!(work, Work::Quick | Work::Chat | Work::Deep) {
-                self.thread_notes(t.channel, t.thread, t.user, "recall", prompt)?
-            } else {
-                String::new()
-            };
+        let mut observations = if use_memory {
+            self.thread_notes(t.channel, t.thread, t.user, "recall", prompt)?
+        } else {
+            String::new()
+        };
+        if !visual.is_empty() {
+            observations.push('\n');
+            observations.push_str(&visual);
+        } else if use_memory
+            && observations.is_empty()
+            && (notes.is_empty()
+                || intelligence::note_terms(prompt).is_disjoint(&intelligence::terms(&notes)))
+        {
+            let found = self
+                .semantic_recall(
+                    t.user,
+                    t.channel,
+                    t.thread,
+                    prompt,
+                    semantic::Scope::Conversation,
+                )
+                .await
+                .unwrap_or_default();
+            if !found.is_empty() {
+                // Keep explicit style preferences alongside the relevant source, without repeating it.
+                notes = self
+                    .recalled(t.user, prompt)?
+                    .lines()
+                    .filter(|line| {
+                        line.to_ascii_lowercase().starts_with("i prefer ") && !found.contains(line)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                observations = found;
+            }
+        }
         let topic = (observations.is_empty()
             && t.recent.evidence.is_empty()
             && !self_query
@@ -2745,6 +2872,7 @@ mkdir -p "$HOME/{dir}" && cd "$HOME/{dir}" || exit 1
                         365 * DAY,
                     )?;
                     if action == "observing_off" {
+                        self.db.clear(&format!("visual:{user}:"))?;
                         self.db.clear_glob(&format!("obs:*:*:*:{user}"))?;
                         self.db
                             .clear_glob(&format!("input:observer:*:*:*:{user}"))?;
@@ -2818,6 +2946,17 @@ mkdir -p "$HOME/{dir}" && cd "$HOME/{dir}" || exit 1
                 .unwrap_or_else(|e| explain(&e));
             self.slack("chat.update",json!({"channel":channel,"ts":body["message"]["ts"],"text":result,"blocks":[section(&result)]})).await?;
             return Ok(());
+        }
+        if matches!(action, "relay_send" | "relay_cancel") {
+            return self
+                .finish_relay(
+                    user,
+                    channel,
+                    key,
+                    s(&body["message"]["ts"]),
+                    action == "relay_send",
+                )
+                .await;
         }
         if self.privileged(user, channel) && matches!(action, "out_send" | "out_cancel") {
             let result = self
