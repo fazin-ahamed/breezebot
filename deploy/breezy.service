@@ -1,0 +1,25 @@
+[Unit]
+Description=Breezy Slack assistant
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=breezy
+Group=breezy
+EnvironmentFile=/etc/breezy.env
+Environment=PATH=/opt/breezy:/usr/bin:/bin
+Environment=BREEZY_BIND=0.0.0.0
+Environment=PORT=8083
+StateDirectory=breezy
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/breezy
+ExecStart=/opt/breezy/breezy
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+UMask=0077
+MemoryMax=160M
+TasksMax=48
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,92 @@
+{
+  "display_information": {
+    "name": "Breezy",
+    "description": "A dumb bot for Wind's shenanigans",
+    "background_color": "#17465c"
+  },
+  "features": {
+    "app_home": {
+      "home_tab_enabled": true,
+      "messages_tab_enabled": true,
+      "messages_tab_read_only_enabled": false,
+      "agent_tasks_enabled": false
+    },
+    "bot_user": {
+      "display_name": "Breezy",
+      "always_online": false
+    },
+    "slash_commands": [
+      {
+        "command": "/breezy",
+        "url": "https://breezy.fazin.hackclub.app/slack/events",
+        "description": "Show Breezy commands and privacy details",
+        "should_escape": true
+      }
+    ],
+    "agent_view": {
+      "agent_description": "Plan projects, research public sources, explain screenshots and turn conversations into decisions. Ask naturally.",
+      "suggested_prompts": [
+        {
+          "title": "Explore Breezy",
+          "message": "What can you do?"
+        },
+        {
+          "title": "Plan a project",
+          "message": "Help me plan a project. Ask what I want to build first."
+        },
+        {
+          "title": "My reminders",
+          "message": "Show my reminders"
+        },
+        {
+          "title": "Background work",
+          "message": "Show my jobs"
+        }
+      ]
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "app_mentions:read",
+        "channels:history",
+        "channels:read",
+        "groups:history",
+        "groups:read",
+        "im:history",
+        "chat:write",
+        "commands",
+        "reactions:write",
+        "files:write",
+        "assistant:write",
+        "search:read.public",
+        "users:read",
+        "search:read.users",
+        "canvases:write",
+        "files:read",
+        "chat:write.public",
+        "mpim:read"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "request_url": "https://breezy.fazin.hackclub.app/slack/events",
+      "bot_events": [
+        "app_home_opened",
+        "agent_session_stopped",
+        "app_mention",
+        "member_joined_channel",
+        "message.channels",
+        "message.groups",
+        "message.im"
+      ]
+    },
+    "interactivity": {
+      "is_enabled": true,
+      "request_url": "https://breezy.fazin.hackclub.app/slack/events"
+    },
+    "socket_mode_enabled": false,
+    "org_deploy_enabled": false
+  }
+}

@@ -1,0 +1,30 @@
+reply	Can you give a Rust example for that queue?	yes
+reply	Hey <@UOTHER>, can you review my code?	no
+reply	thanks!	no
+reply	Show me the same thing with a bounded queue.	yes
+reply	We already fixed that yesterday, Sam.	no
+reply	What happens if the worker crashes?	yes
+reply	The bot is taking forever lol	no
+reply	Does that solution guarantee order?	yes
+reply	Anyone going out for pizza?	no
+reply	Why did you suggest a queue instead of a lock?	yes
+reply	:thumbsup:	no
+reply	Breezy, explain what backpressure means.	yes
+route	Please draw a small green sailboat.	!image
+route	What decisions were made in this Slack thread?	!summary
+route	What is the current weather in Singapore?	!search
+route	Help me write a short image prompt for a snowy hill.	!write
+route	Summarize this thread	!summary
+route	How much budget is left?	!usage
+route	Draft a post to <#C12345> Launch moved to Friday	!post
+route	Please search Slack for deployment checklist	!slack
+answer	What is 17 times 23? Answer with just the integer.	391
+answer	Which HTTP status means Too Many Requests? Give the number only.	429
+answer	A task runs 6 times a day for 31 days at 4 cents each. How many cents total? Give the integer.	744
+answer	What is the result of Python list(range(1, 9, 3))? Return only the list.	[1, 4, 7]
+answer	The Rust compiler reports E0382 after a String is moved, then reused. What concept explains this?	moved|ownership
+answer	A build fails with npm ERR! Missing script: build. Which JSON file should I check first?	package.json
+answer	What git command shows only staged changes? Give one command.	git diff --cached|git diff --staged
+answer	Write the SQL clause that drops rows with a NULL owner_id before grouping. No explanation.	owner_id IS NOT NULL
+answer	I retry a payment after a timeout. What kind of key prevents a duplicate payment?	idempotency|idempotent
+answer	If the 09:00 UTC job took 153 seconds, what was the end time? Use HH:MM:SS.	09:02:33
