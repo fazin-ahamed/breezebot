@@ -23,6 +23,7 @@ mod jobs;
 mod observations;
 mod programs;
 mod projects;
+mod reflection;
 mod reminders;
 mod repository;
 mod research;
@@ -333,6 +334,14 @@ async fn main() -> Result<()> {
         loop {
             if bot.tick().await.is_err() {
                 eprintln!("Scheduler tick failed")
+            }
+            if bot.db.live_count("input:observer:").unwrap_or(0) > 0 {
+                let worker = bot.clone();
+                tokio::spawn(async move {
+                    if worker.reflect_pending().await.is_err() {
+                        worker.metric("observer_skipped")
+                    }
+                });
             }
             let seconds = bot.scheduler_delay().unwrap_or(30);
             let _ = tokio::time::timeout(

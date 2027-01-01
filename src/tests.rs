@@ -4040,3 +4040,241 @@ async fn code_formatted_display_names_are_not_slack_mentions() -> Result<()> {
     assert!(b.db.get("mock:ai")?.is_null());
     Ok(())
 }
+
+#[test]
+fn indexed_notes_rebuild_and_follow_edits_deletion_and_expiry() -> Result<()> {
+    let file = std::env::temp_dir().join(format!("breezy-index-{}.db", id()));
+    let path = file.to_str().unwrap();
+    let k = "memo:UA:item";
+    {
+        let db = Store::open(path)?;
+        db.put(k, &json!({"text":"Deployments use a canary."}), DAY)?;
+        db.put("memo:UB:other", &json!({"text":"Deployment hidden"}), DAY)?;
+        db.put("memo:UA:expired", &json!({"text":"Deployment expired"}), -1)?;
+        db.put(
+            "history:UA:other",
+            &json!({"text":"Deployment private"}),
+            DAY,
+        )?;
+    }
+    let db = Store::open(path)?;
+    let find = |q| db.search_notes("memo:UA:", q);
+    assert_eq!(find("deployment")?.len(), 1);
+    assert_eq!(find("deployment OR NEAR (*")?.len(), 1);
+    assert!(db.search_notes("memo:*:", "deployment").is_err());
+    db.put(k, &json!({"text":"Migration checksums"}), DAY)?;
+    assert!(find("deployment")?.is_empty());
+    assert_eq!(find("migrations")?.len(), 1);
+    db.take(k)?;
+    db.prune()?;
+    assert!(find("migrations")?.is_empty());
+    drop(db);
+    std::fs::remove_file(file)?;
+    Ok(())
+}
+
+#[test]
+fn searches_older_thread_notes_and_keeps_dm_projects_private() -> Result<()> {
+    let b = fixture();
+    b.db.put("watch:C:1", &json!({"active":true}), DAY)?;
+    b.observe_thread("UA", "C", "1", "100.1", "we chose canary deployments")?;
+    for i in 1..=32 {
+        b.observe_thread(
+            "UA",
+            "C",
+            "1",
+            &format!("{}.1", 100 + i),
+            &format!("next: unrelated item {i}"),
+        )?;
+    }
+    assert!(
+        b.thread_notes("C", "1", "UB", "recall", "deployment")?
+            .contains("canary")
+    );
+    let result = b.thread_notes("C", "1", "UB", "!notes", "deployment")?;
+    assert!(result.contains("/archives/C/p1001") && !result.contains("unrelated"));
+    assert!(
+        !b.thread_notes("C", "2", "UB", "!notes", "deployment")?
+            .contains("canary")
+    );
+    let row = b.db.get("obs:C:1:100.1:UA")?;
+    b.thread_notes("C", "1", "UA", "!forget_note", s(&row["id"]))?;
+    assert!(
+        b.thread_notes("C", "1", "UB", "recall", "deployment")?
+            .is_empty()
+    );
+    b.project("UA", "work on project comet")?;
+    b.project("UA", "the deadline is Friday")?;
+    assert!(
+        b.project("UA", "show my project index")?
+            .unwrap()
+            .contains("comet (active)")
+    );
+    assert!(
+        b.memory("UA", "D1", "!memories", "deadlines")?
+            .contains("Friday")
+    );
+    assert!(
+        !b.memory("UB", "D1", "!memories", "deadlines")?
+            .contains("Friday")
+    );
+    assert_eq!(
+        bot::route("search my memories for deadlines"),
+        ("!memories", "deadlines")
+    );
+    b.set_consent("UA", false)?;
+    assert!(b.db.search_notes("obs:C:1:", "unrelated")?.is_empty());
+    Ok(())
+}
+
+fn observer_fixture() -> Result<Arc<Bot>> {
+    let b = fixture();
+    b.db.put("watch:C:1", &json!({"active":true,"generation":"g"}), DAY)?;
+    for (i, text) in [
+        "We need the mobile checkout ready by Friday before the demo.",
+        "Does the simulator work on this version?",
+        "The iOS build passed on the staging phone.",
+        "Could you check that again later?",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        b.queue_observation("C", "1", "UA", &format!("1.{i}"), text, &json!("g"))?;
+    }
+    Ok(b)
+}
+
+#[tokio::test]
+async fn observer_is_incremental_scoped_and_correctable() -> Result<()> {
+    let b = observer_fixture()?;
+    b.db.put(
+        "fixture:ai",
+        &json!(r#"[[0,"deadline",null],[2,"verified",null],[5,"other",null]]"#),
+        DAY,
+    )?;
+    b.reflect_pending().await?;
+    assert_eq!(b.db.live_count("obs:")?, 2);
+    b.reflect_pending().await?;
+    assert_eq!(b.db.get("mock:ai")?, 1);
+    for i in 4..=7 {
+        b.queue_observation(
+            "C",
+            "1",
+            "UA",
+            &format!("1.{i}"),
+            &format!("The mobile checkout deadline moved to Monday, sprint {i}."),
+            &json!("g"),
+        )?;
+    }
+    b.db.put("fixture:ai", &json!(r#"[[0,"correction",1]]"#), DAY)?;
+    b.reflect_pending().await?;
+    let recalled = b.thread_notes("C", "1", "UB", "recall", "mobile checkout deadline")?;
+    assert!(
+        recalled.contains("Monday") && !recalled.contains("Friday"),
+        "{recalled}"
+    );
+    assert!(
+        b.thread_notes("C", "1", "UB", "!notes", "")?
+            .contains("superseded")
+    );
+    assert!(
+        !b.thread_notes("C", "2", "UB", "recall", "checkout")?
+            .contains("Monday")
+    );
+    assert_eq!(b.feature_limit("memory")?, 1_000_000);
+    b.set_consent("UA", false)?;
+    assert_eq!(b.db.live_count("obs:")?, 0);
+    assert_eq!(b.db.live_count("input:observer:")?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn background_memory_skips_revoked_or_disabled_threads() -> Result<()> {
+    let b = observer_fixture()?;
+    b.db.put("fixture:ai", &json!("[]"), DAY)?;
+    b.set_consent("UA", false)?;
+    b.reflect_pending().await?;
+    assert!(b.db.get("mock:ai")?.is_null());
+    let b = observer_fixture()?;
+    b.db.put("fixture:ai", &json!("[]"), DAY)?;
+    b.policy("memory", "off", 100)?;
+    b.reflect_pending().await?;
+    assert!(b.db.get("mock:ai")?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Live OpenAI with synthetic samples, no Slack delivery"]
+async fn live_observer_maintains_original_evidence() -> Result<()> {
+    dotenvy::dotenv().ok();
+    let b = observer_fixture()?;
+    b.reflect_pending().await?;
+    let result = b.thread_notes("C", "1", "UA", "!notes", "")?;
+    println!("{result}");
+    assert!(
+        result.contains("Friday")
+            && result.contains("staging phone")
+            && !result.contains("check that again")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_project_recall_across_dm_threads_respects_forget_and_scope() -> Result<()> {
+    let b = fixture();
+    b.project("UA", "work on project orbit")?;
+    b.db.put("watch:D1:1", &json!({"active":true,"generation":"g"}), DAY)?;
+    b.db.put("fixture:ai", &json!(r#"[[0,"constraint",null]]"#), DAY)?;
+    for i in 1..=4 {
+        b.queue_observation(
+            "D1",
+            "1",
+            "UA",
+            &format!("1.{i}"),
+            &format!("The mobile export needs an offline fallback for region {i}."),
+            &json!("g"),
+        )?;
+    }
+    b.reflect_pending().await?;
+    assert!(b.recalled("UA", "mobile export")?.contains("region 1"));
+    assert!(b.recalled("UB", "mobile export")?.is_empty());
+    assert!(
+        b.project("UA", "show project orbit")?
+            .unwrap()
+            .contains("archives/D1/p11")
+    );
+    b.project("UA", "end project focus")?;
+    assert!(b.recalled("UA", "mobile export")?.is_empty());
+    b.project("UA", "forget project orbit")?;
+    assert!(b.db.list("obs:D1:")?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_chat_auto_observes_without_a_memory_command() -> Result<()> {
+    let b = fixture();
+    b.db.put("fixture:ai", &json!("okay"), DAY)?;
+    let msg = "Our offline export has to support the old Android client until the end of June.";
+    b.handle(&mention("UA", "1.1", msg)).await?;
+    let key = "input:observer:C1:1.0:queue:UA";
+    let mut batch = b.db.get(key)?;
+    assert_eq!(batch["turns"][0][1], msg);
+    batch["at"] = json!(now() - 110);
+    b.db.put(key, &batch, 600)?;
+    b.db.put("fixture:ai", &json!(r#"[[0,"constraint",null]]"#), DAY)?;
+    b.reflect_pending().await?;
+    assert!(
+        b.thread_notes("C1", "1.0", "UB", "recall", "Android")?
+            .contains(msg)
+    );
+    b.db.put("fixture:ai", &json!("example"), DAY)?;
+    b.handle(&mention(
+        "UA",
+        "1.2",
+        "what's our Android compatibility constraint again?",
+    ))
+    .await?;
+    let data = b.db.get("mock:input")?.to_string();
+    assert_eq!(data.matches(msg).count(), 1, "{data}");
+    Ok(())
+}

@@ -135,6 +135,10 @@ pub(crate) fn route(prompt: &str) -> (&str, &str) {
         ("read email ", "!mail"),
         ("draft an email to ", "!email"),
         ("reply to email ", "!reply_email"),
+        ("search thread notes for ", "!notes"),
+        ("find thread notes about ", "!notes"),
+        ("search my memories for ", "!memories"),
+        ("search my memory for ", "!memories"),
         ("correct thread note ", "!correct_note"),
         ("forget thread note ", "!forget_note"),
     ] {
@@ -240,6 +244,7 @@ pub(crate) fn route(prompt: &str) -> (&str, &str) {
         ("pause job ", "!job_pause"),
         ("resume job ", "!job_resume"),
         ("show job ", "!job_status"),
+        ("what do you remember about my project ", "!memories"),
         ("remember that ", "!remember"),
         ("forget memory ", "!drop_memory"),
         ("update memory ", "!edit_memory"),
@@ -764,6 +769,8 @@ impl Bot {
                 .retain(|h, _| !h.starts_with(&prefix));
             self.db.clear(&format!("obs:{channel}:{thread}:"))?;
             self.db
+                .clear(&format!("input:observer:{channel}:{thread}:"))?;
+            self.db
                 .clear(&format!("input:channels:{channel}:{thread}:"))?;
             self.db.put(
                 &watch,
@@ -824,7 +831,7 @@ impl Bot {
         if matches!(cmd, "!notes" | "!correct_note" | "!forget_note") {
             let _guard = self.flight(&format!("notes:{channel}:{thread}")).await;
             let result = self.thread_notes(channel, thread, user, cmd, route(&prompt).1)?;
-            return self.post(channel, thread, &result, vec![]).await;
+            return self.deliver(channel, thread, &result, vec![], true).await;
         }
         self.observe_thread(user, channel, thread, ts, &prompt)?;
         if cmd == "!join" {
@@ -1545,6 +1552,21 @@ impl Bot {
                         next["turns"] = Value::Array(rows);
                     }
                     self.db.put(&watch, &next, WEEK)?;
+                    if plain
+                        && !receipt.is_null()
+                        && !uploaded
+                        && !is_person
+                        && !matches!(skill, "!summary" | "!search")
+                    {
+                        let _ = self.queue_observation(
+                            channel,
+                            thread,
+                            user,
+                            event_ts,
+                            prompt,
+                            &next["generation"],
+                        );
+                    }
                 }
                 Ok(())
             }
@@ -1783,8 +1805,12 @@ impl Bot {
                 return plain(amended);
             }
             "!forget" => {
+                self.db.clear_glob(&format!(
+                    "input:observer:{}:{}:*:{}",
+                    t.channel, t.thread, t.user
+                ))?;
                 self.db
-                    .clear(&format!("obs:{}:{}:*:{}", t.channel, t.thread, t.user))?;
+                    .clear_glob(&format!("obs:{}:{}:*:{}", t.channel, t.thread, t.user))?;
                 self.db
                     .clear(&format!("answer:{}:{}:{}:", t.user, t.channel, t.thread))?;
                 self.db
@@ -2322,13 +2348,12 @@ mkdir -p "$HOME/{dir}" && cd "$HOME/{dir}" || exit 1
         } else {
             Value::Null
         };
-        let observations = if !t.channel.starts_with('D')
-            && matches!(work, Work::Quick | Work::Chat | Work::Deep)
-        {
-            self.thread_notes(t.channel, t.thread, t.user, "recall", prompt)?
-        } else {
-            String::new()
-        };
+        let observations =
+            if cmd != "!skill" && matches!(work, Work::Quick | Work::Chat | Work::Deep) {
+                self.thread_notes(t.channel, t.thread, t.user, "recall", prompt)?
+            } else {
+                String::new()
+            };
         let topic = (observations.is_empty()
             && t.recent.evidence.is_empty()
             && !self_query
@@ -2496,9 +2521,10 @@ mkdir -p "$HOME/{dir}" && cd "$HOME/{dir}" || exit 1
             let relevant = observations
                 .lines()
                 .filter(|line| {
-                    !prompt.contains(line)
-                        && !t.recent.evidence.contains(line)
-                        && !input.iter().any(|v| s(&v["content"]).contains(line))
+                    let body = line.split_once("] ").map_or(*line, |(_, v)| v);
+                    !prompt.contains(body)
+                        && !t.recent.evidence.contains(body)
+                        && !input.iter().any(|v| s(&v["content"]).contains(body))
                 })
                 .collect::<Vec<_>>();
             if !relevant.is_empty() {
@@ -2719,7 +2745,9 @@ mkdir -p "$HOME/{dir}" && cd "$HOME/{dir}" || exit 1
                         365 * DAY,
                     )?;
                     if action == "observing_off" {
-                        self.db.clear(&format!("obs:*:*:*:{user}"))?;
+                        self.db.clear_glob(&format!("obs:*:*:*:{user}"))?;
+                        self.db
+                            .clear_glob(&format!("input:observer:*:*:*:{user}"))?;
                     }
                 }
                 "style_auto" => {

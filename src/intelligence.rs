@@ -147,6 +147,39 @@ impl Bot {
             return Err(notice("Use a DM for personal memories."));
         }
         let prefix = format!("memo:{user}:");
+        if cmd == "!memories" && !args.is_empty() {
+            let mut hits = self.db.search_notes(&prefix, args)?;
+            if let Some(name) = self.db.get(&format!("focus:{user}"))?.as_str() {
+                let q = terms(args);
+                hits.extend(
+                    self.focus_notes(user, name)?
+                        .into_iter()
+                        .filter(|r| !terms(s(&r["text"])).is_disjoint(&q)),
+                );
+            }
+            if hits.is_empty() {
+                return Ok("couldn’t find that in your saved DM notes.".into());
+            }
+            self.metric("memory_searches");
+            return Ok(hits
+                .iter()
+                .take(8)
+                .map(|row| {
+                    if row["auto"] == true {
+                        format!(
+                            "• {} · {}archives/{}/p{}",
+                            s(&row["text"]),
+                            self.workspace,
+                            s(&row["channel"]),
+                            s(&row["ts"]).replace('.', "")
+                        )
+                    } else {
+                        format!("• {} · {}", s(&row["id"]), s(&row["text"]))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
         let rows = self.db.list(&prefix)?;
         if matches!(cmd, "!learn_on" | "!learn_off") {
             let on = cmd == "!learn_on";
@@ -184,6 +217,7 @@ impl Bot {
         self.db.clear(&format!("answer:{user}:"))?;
         if cmd == "!clear_memory" {
             self.db.clear(&prefix)?;
+            self.db.clear_glob(&format!("obs:D*:*:*:{user}"))?;
             self.reset_learning(user)?;
             return Ok(
                 "Personal memories cleared. Existing conversations keep their own history.".into(),
@@ -204,7 +238,7 @@ impl Bot {
             self.db.take(&format!("hint:{user}:{slot}"))?;
             self.db.put(
                 &format!("{prefix}{slot}"),
-                &json!({"id":slot,"text":text,"at":now(),"explicit":true,"project":rows.iter().find(|r|r["id"]==slot).map(|r|&r["project"])}),
+                &json!({"id":slot,"text":text,"at":now(),"explicit":true,"project":rows.iter().find(|r|r["id"]==slot).map(|r|&r["project"]),"kind":rows.iter().find(|r|r["id"]==slot).map(|r|&r["kind"])}),
                 90 * DAY,
             )?;
             return Ok("updated that DM memory.".into());
@@ -233,16 +267,64 @@ impl Bot {
         ))
     }
 
+    pub fn focus_notes(&self, user: &str, name: &str) -> Result<Vec<Value>> {
+        let mut rows = vec![];
+        if self.db.get(&format!("learning:{user}"))? != false
+            && self.db.get(&format!("observing:{user}"))? != false
+            && self.consented(user)?
+            && !self.banned(user)?
+        {
+            for mut row in self.db.project_observations(user, name, false)? {
+                if row["replaced_by"].is_string() {
+                    continue;
+                }
+                let channel = s(&row["channel"]);
+                let thread = s(&row["thread"]);
+                let watch = self.db.get(&format!("watch:{channel}:{thread}"))?;
+                let (allowed, cutoff) = self.thread_access(channel, thread, user, &watch)?;
+                if !allowed || !thread::newer(s(&row["ts"]), s(&cutoff)) {
+                    continue;
+                }
+                row["text"] = json!(format!(
+                    "{name} · {} · {}",
+                    s(&row["kind"]),
+                    s(&row["body"])
+                ));
+                row["at"] = json!(
+                    s(&row["ts"])
+                        .split('.')
+                        .next()
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .unwrap_or_default()
+                );
+                rows.push(row)
+            }
+        }
+        Ok(rows)
+    }
+
     pub fn recalled(&self, user: &str, prompt: &str) -> Result<String> {
         let q = terms(prompt);
         let focus = self.db.get(&format!("focus:{user}"))?;
         let mut matches = Vec::new();
-        for m in self.db.list(&format!("memo:{user}:"))? {
+        let prefix = format!("memo:{user}:");
+        let mut rows = self.db.list(&prefix)?;
+        if let Some(name) = focus.as_str() {
+            rows.extend(self.focus_notes(user, name)?);
+        }
+        if rows.is_empty() {
+            return Ok(String::new());
+        }
+        let hits = self.db.search_notes(&prefix, prompt)?;
+        for m in rows {
             if matches!(s(&m["id"]), "links" | "threads") && m["value"].is_string() {
                 continue;
             }
             let text = s(&m["text"]);
             let mut score = terms(text).intersection(&q).count();
+            if let Some(rank) = hits.iter().position(|r| r["id"] == m["id"]) {
+                score += if rank == 0 { 2 } else { 1 };
+            }
             if let Some(project) = m["project"].as_str() {
                 let direct = prompt
                     .split(|c: char| !c.is_alphanumeric() && c != '-')
@@ -277,6 +359,9 @@ impl Bot {
             if score > 0 || text.to_lowercase().starts_with("i prefer ") {
                 matches.push((score, m["at"].as_i64().unwrap_or_default(), text.to_owned()));
             }
+        }
+        if !matches.is_empty() {
+            self.metric("memory_recalls")
         }
         matches.sort_unstable_by(|a, b| b.cmp(a));
         Ok(matches
@@ -555,6 +640,8 @@ impl Bot {
             || self.db.get(&format!("memo:{user}:links"))?["value"] == "full URLs")
     }
     pub fn reset_learning(&self, user: &str) -> Result<()> {
+        self.db
+            .clear_glob(&format!("input:observer:*:*:*:{user}"))?;
         self.db.take(&format!("focus:{user}"))?;
         self.db.clear(&format!("hint:{user}:"))?;
         for name in ["learned", "samples"] {

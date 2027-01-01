@@ -41,13 +41,32 @@ fn table(key: &str) -> &'static str {
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
         let db = Connection::open(path)?;
+        // Keep only the postings in RAM. Rebuild from the live store on boot.
+        // Recursive triggers make REPLACE remove the old row's terms as well.
         db.execute_batch(
             "PRAGMA secure_delete=ON;
             PRAGMA cache_size=-384;
             PRAGMA temp_store=MEMORY;
             CREATE TEMP TABLE handles(key TEXT PRIMARY KEY, value TEXT, expires INTEGER) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT, expires INTEGER);
-            CREATE INDEX IF NOT EXISTS expiry ON state(expires);",
+            CREATE INDEX IF NOT EXISTS expiry ON state(expires);
+            PRAGMA recursive_triggers=ON;
+            CREATE VIRTUAL TABLE temp.note_index USING fts5(body,content='',tokenize='porter unicode61');
+            INSERT INTO note_index(rowid,body)
+              SELECT rowid,coalesce(json_extract(value,'$.text'),json_extract(value,'$.body'))
+              FROM state WHERE key GLOB 'memo:*' OR key GLOB 'obs:*';
+            CREATE TEMP TRIGGER index_note AFTER INSERT ON main.state
+              WHEN new.key GLOB 'memo:*' OR new.key GLOB 'obs:*'
+              BEGIN
+                INSERT INTO note_index(rowid,body)
+                  VALUES(new.rowid,coalesce(json_extract(new.value,'$.text'),json_extract(new.value,'$.body')));
+              END;
+            CREATE TEMP TRIGGER unindex_note AFTER DELETE ON main.state
+              WHEN old.key GLOB 'memo:*' OR old.key GLOB 'obs:*'
+              BEGIN
+                INSERT INTO note_index(note_index,rowid,body)
+                  VALUES('delete',old.rowid,coalesce(json_extract(old.value,'$.text'),json_extract(old.value,'$.body')));
+              END;",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -131,11 +150,103 @@ impl Store {
         Ok(())
     }
 
-    pub fn clear(&self, prefix: &str) -> Result<()> {
-        self.0.lock().unwrap().execute(
-            &format!("DELETE FROM {} WHERE key GLOB ?", table(prefix)),
-            [format!("{prefix}*")],
+    // Bound the expression and quote individual words so Slack text cannot
+    // select FTS operators. Scope always comes from the signed event.
+    pub fn search_notes(&self, prefix: &str, query: &str) -> Result<Vec<Value>> {
+        ensure!(
+            (prefix.starts_with("memo:") || prefix.starts_with("obs:"))
+                && prefix.ends_with(':')
+                && !prefix.contains(['*', '?', '[', ']']),
+            "invalid note scope"
+        );
+        let mut words = intelligence::terms(query)
+            .into_iter()
+            .filter(|w| {
+                w.len() <= 48
+                    && !matches!(
+                        w.as_str(),
+                        "did"
+                            | "was"
+                            | "have"
+                            | "from"
+                            | "about"
+                            | "remember"
+                            | "notes"
+                            | "memory"
+                            | "when"
+                            | "our"
+                            | "your"
+                            | "can"
+                            | "could"
+                            | "please"
+                            | "tell"
+                    )
+            })
+            .collect::<Vec<_>>();
+        words.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+        let expression = words
+            .iter()
+            .take(12)
+            .map(|w| format!("\"{w}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        if expression.is_empty() {
+            return Ok(vec![]);
+        }
+        let db = self.0.lock().unwrap();
+        let mut stmt = db.prepare_cached(
+            "SELECT s.value FROM note_index JOIN state s ON s.rowid=note_index.rowid
+            WHERE note_index MATCH ?1 AND s.key GLOB ?2 AND s.expires>?3
+            ORDER BY rank,s.rowid DESC LIMIT 24",
         )?;
+        let mut rows = stmt.query(params![expression, format!("{prefix}*"), now()])?;
+        let mut found = vec![];
+        while let Some(row) = rows.next()? {
+            found.push(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
+        }
+        Ok(found)
+    }
+
+    // Project recall is restricted to this member's own DM observations.
+    pub fn project_observations(
+        &self,
+        user: &str,
+        project: &str,
+        forget: bool,
+    ) -> Result<Vec<Value>> {
+        let db = self.0.lock().unwrap();
+        let args = params![format!("obs:D*:*:*:{user}"), user, project, now()];
+        let filter = "key GLOB ?1 AND json_extract(value,'$.user')=?2 AND json_extract(value,'$.project')=?3 AND expires>?4";
+        if forget {
+            db.execute(&format!("DELETE FROM state WHERE {filter}"), args)?;
+            return Ok(vec![]);
+        }
+        let mut stmt = db.prepare_cached(&format!(
+            "SELECT value FROM state WHERE {filter} ORDER BY rowid DESC LIMIT 24"
+        ))?;
+        let mut rows = stmt.query(args)?;
+        let mut result = vec![];
+        while let Some(row) = rows.next()? {
+            result.push(serde_json::from_str(row.get_ref(0)?.as_str()?)?)
+        }
+        Ok(result)
+    }
+
+    pub fn clear(&self, prefix: &str) -> Result<()> {
+        self.clear_glob(&format!("{prefix}*"))
+    }
+
+    pub fn clear_glob(&self, pattern: &str) -> Result<()> {
+        self.0.lock().unwrap().execute(
+            &format!("DELETE FROM {} WHERE key GLOB ?", table(pattern)),
+            [pattern],
+        )?;
+        Ok(())
+    }
+
+    // Update only metadata. Keep the original expiry, text and index entry.
+    pub fn supersede(&self, key: &str, replacement: &str) -> Result<()> {
+        self.0.lock().unwrap().execute("UPDATE state SET value=json_set(value,'$.replaced_by',?2) WHERE key=?1 AND key GLOB 'obs:*'",params![key,replacement])?;
         Ok(())
     }
 

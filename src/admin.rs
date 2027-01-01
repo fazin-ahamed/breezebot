@@ -92,7 +92,7 @@ impl Bot {
             costs["models"][&name] = self.db.get(&format!("cost:{month}:{name}"))?;
         }
         for name in [
-            "quick", "standard", "deep", "brief", "web", "code", "image", "decision",
+            "quick", "standard", "deep", "brief", "web", "code", "image", "decision", "memory",
         ] {
             costs["features"][name] = self.db.get(&format!("{month}:{name}"))?;
         }
@@ -110,6 +110,7 @@ impl Bot {
             "Instabox":!var("INSTABOX_MACHINE_ID").is_empty() && !var("INSTABOX_API_KEY").is_empty()
         });
         let ops = json!({"grants":self.db.get("directory:grants")?,"integrations":integrations,"auto":self.automatic_status()?,"balance":self.balance()?,"build":identity::build(),"repo":identity::REPO,"timeline":self.timeline()?,"policies":policies,"machine":self.db.get("machine")?,
+            "recalls":m("memory_recalls"),"searches":m("memory_searches"),"reflections":m("reflections"),"observed":m("observed"),"skipped":m("observer_skipped"),
             "memory":self.db.list(&format!("memo:{}:",self.owner))?,"suggestions":self.db.list("suggestion:")?,
             "published":self.db.list("published:")?,"pending":self.db.get("strategy:pending")?,"previous":self.db.get("strategy:previous")?,
             "avoided":m("avoided"),"local":m("local"),"monitors":self.db.list("observe:")?});
@@ -141,7 +142,7 @@ impl Bot {
                     data["cents"].as_i64().context("cents")?,
                 );
             }
-            "edit_memory" | "drop_memory" => {
+            "remember" | "edit_memory" | "drop_memory" => {
                 self.memory(owner, "DWEB", &format!("!{op}"), target)?;
                 self.audit(owner, op);
                 return Ok(());

@@ -31,6 +31,42 @@ impl Bot {
         let focus = format!("focus:{user}");
         let prefix = format!("memo:{user}:");
         let lower = prompt.to_ascii_lowercase();
+        if matches!(
+            lower.trim_end_matches('?'),
+            "show my projects" | "list my projects" | "project index" | "show my project index"
+        ) {
+            let current = self.db.get(&focus)?;
+            let mut projects = std::collections::BTreeMap::new();
+            let mut notes = self.db.list(&prefix)?;
+            if let Some(name) = current.as_str() {
+                notes.extend(self.focus_notes(user, name)?)
+            }
+            for note in notes {
+                if let Some(project) = note["project"].as_str() {
+                    projects
+                        .entry(project.to_owned())
+                        .or_insert_with(Vec::new)
+                        .push(s(&note["kind"]).to_owned())
+                }
+            }
+            if projects.is_empty() {
+                return Ok(Some(
+                    "no projects saved yet. try “work on project NAME”.".into(),
+                ));
+            }
+            return Ok(Some(
+                projects
+                    .into_iter()
+                    .map(|(name, mut kinds)| {
+                        kinds.sort();
+                        kinds.dedup();
+                        let active = if current == name { " (active)" } else { "" };
+                        format!("• {name}{active} · {}", kinds.join(", "))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ));
+        }
         for op in ["work on project ", "forget project ", "show project "] {
             if let Some(name) = lower
                 .strip_prefix(op)
@@ -50,15 +86,27 @@ impl Bot {
                     }
                 }
                 if op == "forget project " {
+                    self.db
+                        .clear_glob(&format!("input:observer:D*:*:*:{user}"))?;
+                    self.db.project_observations(user, name, true)?;
                     if self.db.get(&focus)? == name {
                         self.db.take(&focus)?;
                     }
                     self.db.clear(&format!("answer:{user}:"))?;
-                    return Ok(Some(format!("forgot {} notes for {name}.", items.len())));
+                    return Ok(Some(format!("forgot the saved notes for {name}.")));
+                }
+                for note in self.focus_notes(user, name)?.iter().take(8) {
+                    items.push(format!(
+                        "{} · {}archives/{}/p{}",
+                        s(&note["text"]),
+                        self.workspace,
+                        s(&note["channel"]),
+                        s(&note["ts"]).replace('.', "")
+                    ));
                 }
                 if op == "work on project " {
                     self.db.put(&focus, &json!(name), DAY)?;
-                    items.insert(0,format!("focused on {name} for a day in DMs. use “decision: …”, “bug: …”, “next: …” or “correction: …”. say “end project focus” to stop."));
+                    items.insert(0,format!("focused on {name} for a day. relevant notes can carry across your DM threads. use “decision: …”, “bug: …”, “next: …” or “correction: …”. say “end project focus” to stop."));
                 }
                 return Ok(Some(if items.is_empty() {
                     format!("no saved notes for {name}.")
@@ -102,6 +150,14 @@ impl Bot {
         } else {
             let Some(pair) = [
                 ("we decided ", "decision"),
+                ("we switched to ", "decision"),
+                ("we verified ", "verified"),
+                ("we ruled out ", "ruled-out"),
+                ("the deadline is ", "deadline"),
+                ("deadline:", "deadline"),
+                ("status:", "status"),
+                ("constraint:", "constraint"),
+                ("the owner is ", "owner"),
                 ("we chose ", "decision"),
                 ("we settled on ", "decision"),
                 ("we agreed to ", "decision"),

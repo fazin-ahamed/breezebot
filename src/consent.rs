@@ -249,8 +249,10 @@ impl Bot {
         if !allow {
             self.db.take(&self.permission_key(user))?;
             self.forget_github(user)?;
-            self.db.clear(&format!("obs:*:*:*:{user}"))?;
-            self.db.clear(&format!("input:channels:*:*:{user}"))?;
+            self.db.clear_glob(&format!("obs:*:*:*:{user}"))?;
+            self.db
+                .clear_glob(&format!("input:observer:*:*:*:{user}"))?;
+            self.db.clear_glob(&format!("input:channels:*:*:{user}"))?;
         }
         self.db.put(&format!("member:{user}"), &json!(allow), ttl)?;
         if allow {

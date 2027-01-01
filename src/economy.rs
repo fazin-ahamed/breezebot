@@ -5,8 +5,8 @@ use crate::{
 use std::sync::{Mutex, Weak};
 use tokio::sync::{Mutex as Gate, OwnedMutexGuard};
 
-pub const FEATURES: [&str; 8] = [
-    "quick", "standard", "deep", "brief", "web", "code", "image", "decision",
+pub const FEATURES: [&str; 9] = [
+    "quick", "standard", "deep", "brief", "web", "code", "image", "decision", "memory",
 ];
 pub type Flights = Mutex<HashMap<String, Weak<Gate<()>>>>;
 
@@ -16,7 +16,11 @@ impl Bot {
             .db
             .get(&format!("cap:{name}"))?
             .as_i64()
-            .unwrap_or(budget::LIMIT))
+            .unwrap_or(if name == "memory" {
+                1_000_000
+            } else {
+                budget::LIMIT
+            }))
     }
 
     pub async fn flight(&self, key: &str) -> OwnedMutexGuard<()> {

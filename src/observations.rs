@@ -54,6 +54,16 @@ impl Bot {
                     "we are using ",
                     "the plan is ",
                     "the deadline is ",
+                    "deadline: ",
+                    "we fixed ",
+                    "the fix was ",
+                    "we verified ",
+                    "we ruled out ",
+                    "we still need to ",
+                    "we're blocked by ",
+                    "we’re blocked by ",
+                    "the owner is ",
+                    "constraint: ",
                     "decision: ",
                     "we decided ",
                     "we chose ",
@@ -100,8 +110,28 @@ impl Bot {
         arg: &str,
     ) -> Result<String> {
         let prefix = format!("obs:{channel}:{thread}:");
-        let mut rows = Vec::new();
-        self.db.scan(&prefix, Some(24), |v| rows.push(v))?;
+        let search = cmd == "!notes" && !arg.is_empty();
+        let indexed = if search || cmd == "recall" {
+            self.db.search_notes(&prefix, arg)?
+        } else {
+            vec![]
+        };
+        let matched: std::collections::HashSet<_> =
+            indexed.iter().map(|v| s(&v["id"]).to_owned()).collect();
+        let mut rows = indexed;
+        if !search {
+            // Old matches remain editable even after newer observations arrive.
+            if matches!(cmd, "!forget_note" | "!correct_note") {
+                let wanted = arg.split_whitespace().next().unwrap_or_default();
+                self.db.scan(&prefix, None, |v| {
+                    if v["user"] == requester && v["id"] == wanted {
+                        rows.push(v)
+                    }
+                })?;
+            } else {
+                self.db.scan(&prefix, Some(24), |v| rows.push(v))?;
+            }
+        }
         if rows.is_empty() && cmd == "recall" {
             return Ok(String::new());
         }
@@ -140,6 +170,8 @@ impl Bot {
                 if !safe(new) {
                     return Ok("use a short statement without tags or secrets.".into());
                 }
+                row["replaced_by"] = Value::Null;
+                row["auto"] = json!(false);
                 row["body"] = json!(new);
                 self.db.put(&key, &row, 30 * DAY)?;
                 return Ok("updated that note.".into());
@@ -147,6 +179,7 @@ impl Bot {
             let normalized = body.to_ascii_lowercase();
             if cmd == "recall"
                 && !all
+                && !matched.contains(s(&row["id"]))
                 && !(author == requester
                     && correction(&normalized)
                     && words.split_whitespace().count() <= 6)
@@ -164,26 +197,57 @@ impl Bot {
                         && self.db.get(&format!("observing:{author}"))? != false,
                 );
             }
+            if channel.starts_with('D') && author != requester {
+                continue;
+            }
             if !access[&author] || !seen.insert(normalized) {
                 continue;
             }
+            let superseded = row["replaced_by"].is_string();
+            let kind = if superseded {
+                "superseded"
+            } else {
+                s(&row["kind"])
+            };
+            let tag = if kind.is_empty() {
+                String::new()
+            } else {
+                format!(" · {kind}")
+            };
             if cmd == "recall" {
-                shown.push(body.to_owned());
-                if shown.len() == 3 {
+                if superseded {
+                    continue;
+                }
+                shown.push(format!("[{} at {}{tag}] {body}", author, s(&row["ts"])));
+                if shown.len() == if all { 6 } else { 3 } {
                     break;
                 }
             } else {
-                shown.push(format!("• `{}` {body}", s(&row["id"])));
+                let ts = s(&row["ts"]).replace('.', "");
+                shown.push(format!(
+                    "• [original]({}archives/{channel}/p{ts}) · `{}`{tag} {body}",
+                    self.workspace,
+                    s(&row["id"])
+                ));
                 if shown.len() == 12 {
                     break;
                 }
             }
         }
         if cmd == "recall" {
+            if !shown.is_empty() {
+                self.metric("memory_recalls")
+            }
             return Ok(shown.join("\n"));
         }
         if cmd != "!notes" {
             return Ok("that note is missing or belongs to someone else.".into());
+        }
+        if search {
+            self.metric("memory_searches");
+            if shown.is_empty() {
+                return Ok("no matching notes in this thread.".into());
+            }
         }
         if shown.is_empty() {
             return Ok("no saved notes in this thread.".into());
@@ -209,14 +273,14 @@ fn notes_respect_scope_recall_ownership_and_revocation() -> Result<()> {
     }
     assert_eq!(b.db.live_count("obs:")?, 1);
     let read = |channel| b.thread_notes(channel, "1", "UB", "recall", "why Rust?");
-    assert_eq!(read("C")?, "we chose Rust");
+    assert_eq!(read("C")?, "[UA at 1.1] we chose Rust");
     assert_eq!(read("C2")?, "");
     let note = b.db.get("obs:C:1:1.1:UA")?;
     let arg = format!("{} we chose Rust 2024", s(&note["id"]));
     b.thread_notes("C", "1", "UB", "!correct_note", &arg)?;
-    assert_eq!(read("C")?, "we chose Rust");
+    assert_eq!(read("C")?, "[UA at 1.1] we chose Rust");
     b.thread_notes("C", "1", "UA", "!correct_note", &arg)?;
-    assert_eq!(read("C")?, "we chose Rust 2024");
+    assert_eq!(read("C")?, "[UA at 1.1] we chose Rust 2024");
     b.thread_notes("C", "1", "UA", "!forget_note", s(&note["id"]))?;
     assert_eq!(read("C")?, "");
     b.observe_thread("UA", "C", "1", "1.5", "next: Rust")?;

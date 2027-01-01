@@ -58,10 +58,10 @@ $('#theme').onclick=()=>{
  try{localStorage.setItem('breezy-theme',dark?'dark':'light')}catch{}
 }
 document.querySelectorAll('[data-go]').forEach((button,i)=>{
- button.insertAdjacentHTML('afterbegin',icon(['activity','lock','coins'][i]))
+ button.insertAdjacentHTML('afterbegin',icon(['activity','lock','coins','layers'][i]))
  button.onclick=e=>{
   navigate(Number(button.dataset.go),!e.detail)
-  reveal(['#live','#access','#costs'][i])
+  reveal(['#live','#access','#costs','#memories'][i])
  }
 })
 function reveal(id){
@@ -183,6 +183,18 @@ setInterval(async()=>{
  }catch{if($('#runs'))$('#runs').textContent='Live updates unavailable. Retrying…'}
  finally{polling=false}
 },5000)
+function memories(o){
+ const notes=[...o.memory].sort((a,b)=>b.at-a.at)
+ const cards=notes.map(m=>{
+  const name=[m.project,m.kind].filter(Boolean).join(' · ')||(m.explicit===false?'Learned preference':'Saved note')
+  return '<form class="setting memory" id="memo-'+esc(m.id)+'" data-slot="'+esc(m.id)+'"><label>'+esc(name)+' · '+date(m.at).slice(0,10)+'<input name="text" required maxlength="360" value="'+esc(m.text)+'"></label><button>Save note</button>'+action('Forget','drop_memory',m.id,'','danger')+'</form>'
+ }).join('')
+ return '<section id="memories"><div class="between"><h2>My DM memories</h2><small>'+notes.length+' of 24</small></div>'+
+ '<p>Only your personal notes and projects appear here. Shared notes stay in their Slack thread.</p>'+
+ (notes.length?'<input id="memory-query" type="search" aria-label="Find a memory" placeholder="Search notes, projects and decisions"><p id="no-memory" hidden>No matching notes.</p>':'')+
+ cards+(notes.length<24?'<form class="setting memory" id="remember"><label>New DM note<input required maxlength="360" name="text" placeholder="Remember for 90 days"></label><button class="primary">Add note</button></form>':'')+
+ '</section>'
+}
 function settings(s){
  const o=s.ops
  if(!o)return ''
@@ -199,9 +211,7 @@ function settings(s){
  o.suggestions.map(v=>row(v.name+' · '+v.text,action('Publish','publish',v.name)+action('Dismiss','dismiss',v.name))).join('')+
  o.published.map(v=>row(v.name+(v.revision?' · Automatic · '+num(v.votes)+' helpful ratings':''),action('Withdraw','withdraw',v.name))).join('')+
  (!pending&&o.previous==null&&!o.suggestions.length&&!o.published.length?'<p class="note">No changes awaiting review. DM “review your mistakes” to get started.</p>':'')+
- '</section><section><h2>My DM memories</h2><p>Only your own notes appear here.</p>'+
- (o.memory.map(m=>'<form class="setting memory" id="memo-'+esc(m.id)+'" data-slot="'+esc(m.id)+'"><label>'+esc(m.project||m.id)+' · '+date(m.at).slice(0,10)+'<input name="text" required maxlength="360" value="'+esc(m.text)+'"></label><button>Save note</button>'+action('Forget','drop_memory',m.id,'','danger')+'</form>').join('')||'<p class="note">DM “work on project NAME” to start keeping notes.</p>')+
- '</section><section><h2>Feature limits</h2><p>Monthly ceilings in US cents. All features share the $25 budget.</p>'+
+ '</section>'+memories(o)+'<section><h2>Feature limits</h2><p>Monthly ceilings in US cents. All features share the $25 budget. Memory covers the background observer.</p>'+
  o.policies.map(p=>'<form class="setting policy" id="cap-'+esc(p.name)+'" data-feature="'+esc(p.name)+'"><b>'+esc(p.name)+'</b><label>Access<select name="mode">'+['everyone','owner','off'].map(k=>'<option '+(k===p.mode?'selected':'')+' value="'+k+'">'+({everyone:'Everyone',owner:'Owner only',off:'Off'})[k]+'</option>').join('')+'</select></label><label>Limit in cents<input required type="number" name="cents" min="0" max="2500" step="1" value="'+numPlain(p.cents)+'"></label><button>Save</button></form>').join('')+'</section>'
 }
 function numPlain(n){return Number.isFinite(n)?n:0}
@@ -243,12 +253,22 @@ function costs(s){
 function activity(s){
  const cached=s.week.reduce((a,v)=>a+(v.usage?.cached||0),0)
  return '<div class="panelstack"><div class="grid"><section><h2>Efficiency today</h2>'+
- row('Local answers and reactions',num(s.ops?.local))+row('Estimated tokens avoided by reuse',num(s.ops?.avoided))+row('Reused answers',num(s.reuse))+row('Reused summaries',num(s.recaps))+row('Incremental summaries',num(s.delta))+row('Plans built locally',num(s.plans))+row('Local lookups',num(s.lookups))+row('Agent tool reads',num(s.toolReads))+row('Context omitted',num(s.omitted)+' bytes')+
+ row('Background memory reviews',num(s.ops?.reflections))+row('New observations',num(s.ops?.observed))+row('Memory recalls',num(s.ops?.recalls))+row('Note searches',num(s.ops?.searches))+row('Skipped reviews',num(s.ops?.skipped))+row('Local answers and reactions',num(s.ops?.local))+row('Estimated tokens avoided by reuse',num(s.ops?.avoided))+row('Reused answers',num(s.reuse))+row('Reused summaries',num(s.recaps))+row('Incremental summaries',num(s.delta))+row('Plans built locally',num(s.plans))+row('Local lookups',num(s.lookups))+row('Agent tool reads',num(s.toolReads))+row('Context omitted',num(s.omitted)+' bytes')+
  '</section><section><h2>Response quality</h2>'+row('Helpful / needs work',s.feedback.map(num).join(' / '))+row('Preferences saved today',num(s.preferences))+row('Reply style',esc(s.strategy||'balanced'))+row('Reply threshold',num(s.gate)+'%')+
  row('Cached input · 7 days',num(cached))+row('Quick / standard / deep / web',s.routes.map(num).join(' / '))+'</section></div>'+
  '<section><h2>Performance · 24 hours</h2><p>'+esc(s.performance)+'</p><details><summary>Diagnostics</summary><p class="note">'+esc(s.diagnostics)+'</p></details></section><div class="grid" id="costs">'+costs(s)+'</div>'+log(s)+'</div>'
 }
 panel.addEventListener('input',e=>{
+ if(e.target.id==='memory-query'){
+  const terms=e.target.value.toLowerCase().split(/\s+/)
+  const forms=[...panel.querySelectorAll('[data-slot]')]
+  for(const f of forms){
+   const text=(f.querySelector('label').textContent+' '+f.elements.text.value).toLowerCase()
+   f.hidden=!terms.every(t=>text.includes(t))
+  }
+  $('#no-memory').hidden=forms.some(f=>!f.hidden)
+  return
+ }
  if(e.target.id!=='filter')return
  const term=e.target.value.trim().toLowerCase()
  const rows=[...panel.querySelectorAll('#events .row')]
@@ -321,11 +341,16 @@ async function send(data){
   if(data.op==='login'){busy=false;return await send({op:'snapshot'})}
   const before=state
   state=data.op==='logout'?null:await response.json()
+  const search=$('#memory-query')?.value
   const drafts=[...panel.querySelectorAll('form')].filter(f=>f.id!==data.op&&f.id!==data.form).map(f=>[f.id,new FormData(f)])
   $('#updated').textContent='Updated '+new Date().toISOString().slice(11,16)+' UTC'
   render()
   for(const [id,draft] of drafts)if($('#'+id))for(const [key,value] of draft)$('#'+id).elements[key].value=value
-  if(data.op==='edit_memory'||data.op==='policy')notify('Saved')
+  if(search&&$('#memory-query')&&data.op!=='remember'){
+   $('#memory-query').value=search
+   $('#memory-query').dispatchEvent(new Event('input',{bubbles:true}))
+  }
+  if(['remember','edit_memory','policy'].includes(data.op))notify('Saved')
   if(data.op==='profile')notify('Public profile saved')
   if(data.op==='limit')notify('Monthly limit saved')
   if(data.op==='snapshot'&&before)notify('Dashboard updated')
@@ -351,6 +376,7 @@ document.addEventListener('submit',e=>{
  e.preventDefault()
  const form=e.target
  if(form.dataset.feature)send({op:'policy',form:form.id,target:form.dataset.feature,mode:form.elements.mode.value,cents:Number(form.elements.cents.value)})
+ else if(form.id==='remember')send({op:'remember',target:form.elements.text.value.trim()})
  else if(form.dataset.slot)send({op:'edit_memory',form:form.id,target:form.dataset.slot+' '+form.elements.text.value})
  else if(e.target.id==='profile')send({op:'profile',target:e.target.elements.bio.value})
  else if(e.target.id==='limit'){
