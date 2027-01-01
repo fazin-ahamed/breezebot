@@ -35,6 +35,7 @@ impl Bot {
         let (target, body) = args
             .split_once(' ')
             .ok_or_else(|| notice("Provide a destination and text."))?;
+        let mut sender = String::new();
         let (target, label, body, title) = if cmd == "!append" {
             let canvas = slack_id(target, 'F')?;
             let record = self.db.get(&format!("canvas:{canvas}"))?;
@@ -56,7 +57,16 @@ impl Bot {
                 }
                 (dest, format!("Create canvas in #{name}"), text, title)
             } else {
-                (dest, format!("Post to #{name}"), body, "")
+                let mut label = format!("Post to #{name}");
+                if cmd == "!post_as_me" {
+                    let profile = self
+                        .member_name(&self.owner)
+                        .await
+                        .ok_or_else(|| notice("Couldn't verify your Slack profile."))?;
+                    sender = format!("{} via Breezy", cut(&profile, 50));
+                    label.push_str(&format!(" as {sender}"));
+                }
+                (dest, label, body, "")
             }
         };
         if body.trim().is_empty() || body.len() > 2500 {
@@ -65,7 +75,7 @@ impl Bot {
         let key = id();
         self.db.put(
             &format!("outbox:{channel}:{key}"),
-            &json!({"target":target,"body":body,"title":title,"cmd":cmd}),
+            &json!({"target":target,"body":body,"title":title,"cmd":cmd,"sender":sender}),
             600,
         )?;
         Ok((
@@ -102,6 +112,15 @@ impl Bot {
         let doc = json!({"type":"markdown","markdown":p["body"]});
         self.audit(&self.owner, &format!("approved {op} {target}"));
         match op {
+            "!post_as_me" => {
+                ensure!(
+                    channel.starts_with('D') && s(&p["sender"]).ends_with(" via Breezy"),
+                    "invalid sender"
+                );
+                self.slack("chat.postMessage",json!({"channel":target,"text":p["body"],
+                    "username":p["sender"],"mrkdwn":false,"parse":"none","unfurl_links":false,"unfurl_media":false,
+                    "blocks":[{"type":"section","text":{"type":"plain_text","text":p["body"],"emoji":false}}]})).await?;
+            }
             "!post" => self.post(target, "", s(&p["body"]), vec![]).await?,
             "!canvas" => {
                 let data = self

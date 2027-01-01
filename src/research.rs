@@ -824,3 +824,130 @@ impl Bot {
         Ok((text, links))
     }
 }
+
+impl Bot {
+    // Never use an installer's user token for another person, even in the same team.
+    async fn owner_search(&self, mut params: Value, action: &str) -> Result<Value> {
+        let token = var("SLACK_OWNER_SEARCH_TOKEN");
+        #[cfg(test)]
+        let token = if self.token == "fake" {
+            String::new()
+        } else {
+            token
+        };
+        if token.is_empty() {
+            if action.is_empty() {
+                return Err(notice(
+                    "Slack didn't send search authorization. Ask again in a fresh DM.",
+                ));
+            }
+            params["action_token"] = json!(action);
+            return self.slack("assistant.search.context", params).await;
+        }
+        let call = |method: &str, args: Value| {
+            tools::request(
+                self.http
+                    .post(format!("https://slack.com/api/{method}"))
+                    .bearer_auth(&token)
+                    .json(&args),
+                "Slack",
+                2_000_000,
+            )
+        };
+        let auth = call("auth.test", json!({})).await?;
+        ensure!(self.owner_search_identity(&auth), "unverified user token");
+        call("assistant.search.context", params).await
+    }
+
+    pub(crate) fn owner_search_identity(&self, auth: &Value) -> bool {
+        auth["ok"] == true
+            && auth["user_id"] == self.owner
+            && auth["team_id"] == self.team
+            && auth["bot_id"].is_null()
+    }
+
+    pub(crate) async fn private_slack_lookup(
+        &self,
+        user: &str,
+        channel: &str,
+        cmd: &str,
+        args: &str,
+        action: &str,
+    ) -> Result<String> {
+        ensure!(self.privileged(user, channel), "owner DM required");
+        if cmd == "!profile_email" {
+            let id = member(args.trim_end_matches(['?', '.']))?;
+            let result = self.slack("users.info", json!({"user":id})).await?;
+            let u = &result["user"];
+            let email = s(&u["profile"]["email"]).trim();
+            if u["id"] != id
+                || u["team_id"] != self.team
+                || u["deleted"] == true
+                || u["is_bot"] == true
+                || email.len() > 254
+                || !email.contains('@')
+                || email.contains(char::is_whitespace)
+                || email.contains(['<', '>'])
+            {
+                return Err(notice("No visible Slack email for that local member."));
+            }
+            return Ok(email.into());
+        }
+        if !(2..=500).contains(&args.len())
+            || args.chars().any(char::is_control)
+            || projects::private(args)
+        {
+            return Err(notice("Give me a short search without credentials."));
+        }
+        let dms = cmd == "!dm_search";
+        let types = if dms {
+            json!(["im", "mpim"])
+        } else {
+            json!(["private_channel"])
+        };
+        let denied = || {
+            notice(
+                "Slack didn't authorize this search. Check private search consent in Slack and the owner's search token.",
+            )
+        };
+        let data = self.owner_search(json!({"query":args,"channel_types":types,"content_types":["messages"],"include_bots":false,"limit":12}),action).await.map_err(|_| denied())?;
+        if data["ok"] == false {
+            return Err(denied());
+        }
+        let messages = data["results"]["messages"].as_array().ok_or_else(denied)?;
+        let mut lines = Vec::new();
+        for row in messages {
+            let cid = s(&row["channel_id"]);
+            let ts = s(&row["message_ts"]);
+            let body = s(&row["content"]).trim();
+            if row["team_id"] != self.team
+                || row["is_author_bot"] == true
+                || row["hidden"] == true
+                || !cid.starts_with(if dms {
+                    &['D', 'G'][..]
+                } else {
+                    &['C', 'G'][..]
+                })
+                || !cid.bytes().all(|c| c.is_ascii_alphanumeric())
+                || !thread::newer(ts, "")
+                || body.is_empty()
+                || projects::private(body)
+            {
+                continue;
+            }
+            let link = format!("{}archives/{cid}/p{}", self.workspace, ts.replace('.', ""));
+            lines.push(format!(
+                "• {}\n{}",
+                cut(&body.split_whitespace().collect::<Vec<_>>().join(" "), 300),
+                link
+            ));
+            if lines.len() == 6 {
+                break;
+            }
+        }
+        if lines.is_empty() {
+            return Ok("No matching messages I can show from that search.".into());
+        }
+        Ok(lines.join("\n\n"))
+    }
+}

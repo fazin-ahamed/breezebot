@@ -10,7 +10,7 @@ bundle=$(mktemp -d)
 trap 'rm -rf "$bundle"' EXIT
 install -m755 target/release/breezy "$(command -v instabox)" "$bundle/"
 install -m644 deploy/breezy.service "$bundle/"
-grep -E '^(SLACK_BOT_TOKEN|SLACK_SIGNING_SECRET|SLACK_TEAM_ID|SLACK_OWNER_ID|CHANNEL_ID|AI_CHANNEL_ID|OPENAI_API_KEY|OPENAI_MODEL|GITHUB_TOKEN|GITHUB_REPOS|INSTABOX_API_KEY|INSTABOX_MACHINE_ID|BREEZY_PUBLIC_PROFILE|BREEZY_TEST_COMMAND|AGENTMAIL_API_KEY|AGENTMAIL_INBOX|GITHUB_APP_SLUG|GITHUB_APP_CLIENT_ID|GITHUB_APP_CLIENT_SECRET|CREDENTIALS_KEY)=' .env > "$bundle/breezy.env"
+grep -E '^(SLACK_BOT_TOKEN|SLACK_SIGNING_SECRET|SLACK_TEAM_ID|SLACK_OWNER_ID|SLACK_OWNER_SEARCH_TOKEN|CHANNEL_ID|AI_CHANNEL_ID|OPENAI_API_KEY|OPENAI_MODEL|GITHUB_TOKEN|GITHUB_REPOS|INSTABOX_API_KEY|INSTABOX_MACHINE_ID|BREEZY_PUBLIC_PROFILE|BREEZY_TEST_COMMAND|AGENTMAIL_API_KEY|AGENTMAIL_INBOX|GITHUB_APP_SLUG|GITHUB_APP_CLIENT_ID|GITHUB_APP_CLIENT_SECRET|CREDENTIALS_KEY)=' .env > "$bundle/breezy.env"
 tar -C "$bundle" -cf - breezy instabox breezy.service breezy.env | ssh "${ssh_opts[@]}" "$NEST_SSH" '
     set -eu
     umask 077
@@ -28,7 +28,7 @@ tar -C "$bundle" -cf - breezy instabox breezy.service breezy.env | ssh "${ssh_op
     done
     # Keep host-only integration secrets and the encryption key across binary upgrades.
     if [ -f /etc/breezy.env ]; then
-        for k in CREDENTIALS_KEY GITHUB_APP_SLUG GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET AGENTMAIL_API_KEY AGENTMAIL_INBOX; do
+        for k in SLACK_OWNER_SEARCH_TOKEN CREDENTIALS_KEY GITHUB_APP_SLUG GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET AGENTMAIL_API_KEY AGENTMAIL_INBOX; do
             if grep -q "^${k}=." /etc/breezy.env && ! grep -q "^${k}=." "$work/breezy.env"; then
                 sed -i "/^${k}=/d" "$work/breezy.env"
                 grep "^${k}=" /etc/breezy.env >> "$work/breezy.env"

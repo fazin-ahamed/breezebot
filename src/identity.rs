@@ -249,7 +249,13 @@ impl Bot {
             }
             items.extend(["project notes", "reminders", "background jobs"])
         } else {
-            items.push("this channel’s history")
+            items.push("this channel’s history");
+            if grants[7] == true {
+                items.push("channel pins");
+            }
+            if grants[8] == true {
+                items.push("channel bookmarks");
+            }
         }
         if !var("OPENAI_API_KEY").is_empty() {
             for (name, title) in [
@@ -272,6 +278,13 @@ impl Bot {
             if !var("AGENTMAIL_API_KEY").is_empty() && !var("AGENTMAIL_INBOX").is_empty() {
                 items.push("AgentMail inbox and reviewed email drafts")
             }
+            if grants[5] == true {
+                items.push("Slack profile email by tag");
+            }
+            if grants[6] == true {
+                items.push("reviewed posts as you via Breezy");
+            }
+            items.push("private search with Slack authorization");
             items.push("local emoji preparation and #emojibot handoff");
             items.extend([
                 "public Slack activity",

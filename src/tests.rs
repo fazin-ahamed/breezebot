@@ -3573,3 +3573,163 @@ async fn live_member_research_wording() -> Result<()> {
     assert!(body.contains("demo-day") && body.contains("criteria") && !body.contains("eaten"));
     Ok(())
 }
+
+#[tokio::test]
+async fn sensitive_slack_reads_are_explicit_owner_dm_only() -> Result<()> {
+    let b = fixture();
+    let mut seq = 0;
+    let mut stamp = || {
+        seq += 1;
+        format!("2.{seq}")
+    };
+    let mut dm = |user: &str, text: &str| json!({"event":{"type":"message","channel":"D1","ts":stamp(),"thread_ts":"2.0","text":text,"user":user,"action_token":"event-only"}});
+    for text in [
+        "search private channels for launch",
+        "search my DMs for launch",
+        "what's <@UMEMBER>'s email?",
+    ] {
+        b.handle(&dm("UA", text)).await?;
+        b.handle(&mention("UOWNER", &format!("1.{}", text.len()), text))
+            .await?;
+        assert!(b.db.get("mock:users.info")?.is_null());
+        assert!(b.db.get("mock:assistant.search.context")?.is_null());
+    }
+    let mut auth = json!({"ok":true,"user_id":"UOWNER","team_id":"T12345"});
+    assert!(b.owner_search_identity(&auth));
+    for (field, value) in [("user_id", "UA"), ("team_id", "TOTHER"), ("bot_id", "BBOT")] {
+        let mut bad = auth.clone();
+        bad[field] = json!(value);
+        assert!(!b.owner_search_identity(&bad));
+    }
+    auth["ok"] = json!(false);
+    assert!(!b.owner_search_identity(&auth));
+    b.db.put("fixture:users.info",&json!({"user":{"team_id":"T12345","id":"UMEMBER","profile":{"email":"member@example.org"}}}),DAY)?;
+    b.handle(&dm("UOWNER", "what's <@UMEMBER>'s email?"))
+        .await?;
+    assert_eq!(
+        b.db.get("mock:chat.postMessage")?["text"],
+        "member@example.org"
+    );
+    assert!(b.db.get("directory:UMEMBER")?.is_null());
+    b.handle(&dm("UOWNER", "email for <@UOTHER>")).await?;
+    assert!(
+        !b.db
+            .get("mock:chat.postMessage")?
+            .to_string()
+            .contains("member@example.org")
+    );
+    b.db.put("fixture:assistant.search.context",&json!({"results":{"messages":[
+        {"channel_id":"C12345","team_id":"T12345","message_ts":"2.2","content":"Launch date","permalink":"https://untrusted.invalid/"},
+        {"channel_id":"C12346","team_id":"TOTHER","message_ts":"2.3","content":"other workspace"},
+        {"channel_id":"G12346","team_id":"T12345","message_ts":"2.4","content":"secret token"},
+        {"channel_id":"D12346","team_id":"T12345","message_ts":"2.5","content":"direct reply"}
+    ]}}),DAY)?;
+    b.handle(&dm("UOWNER", "search my private channels for launch"))
+        .await?;
+    let req = b.db.take("mock:assistant.search.context")?;
+    assert_eq!(req["action_token"], "event-only");
+    assert_eq!(req["channel_types"], json!(["private_channel"]));
+    assert_eq!(
+        b.db.get("mock:chat.postMessage")?["text"],
+        "• Launch date\nhttps://example.slack.com/archives/C12345/p22"
+    );
+    b.handle(&dm("UOWNER", "search my DMs for launch")).await?;
+    assert_eq!(
+        b.db.get("mock:assistant.search.context")?["channel_types"],
+        json!(["im", "mpim"])
+    );
+    assert_eq!(
+        b.db.get("mock:chat.postMessage")?["text"],
+        "• direct reply\nhttps://example.slack.com/archives/D12346/p25"
+    );
+    assert!(b.db.get("mock:ai")?.is_null());
+    assert!(b.db.get("history:D1:2.0:UOWNER")?.is_null());
+    assert!(b.db.get("watch:D1:2.0")?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn custom_sender_requires_owner_preview_and_one_time_approval() -> Result<()> {
+    let b = history_fixture()?;
+    b.db.put(
+        "fixture:users.info",
+        &json!({"user":{"id":"UOWNER","team_id":"T12345","profile":{"display_name":"Example"}}}),
+        DAY,
+    )?;
+    let dm = |user: &str| json!({"event":{"type":"message","channel":"D1","user":user,"ts":if user=="UA"{"1.1"}else{"1.2"},"text":"post as me in <#C12345|project> looks good"}});
+    b.handle(&dm("UA")).await?;
+    assert!(b.db.get("mock:users.info")?.is_null());
+    b.handle(&dm("UOWNER")).await?;
+    let preview = b.db.take("mock:chat.postMessage")?;
+    assert_eq!(preview["channel"], "D1");
+    assert!(s(&preview["text"]).contains("Example via Breezy"));
+    let key = s(&preview["blocks"][1]["elements"][0]["value"]);
+    assert!(!key.is_empty());
+    let approve = |user: &str| json!({"type":"block_actions","user":{"id":user},"channel":{"id":"D1"},"message":{"ts":"1.2"},"actions":[{"action_id":"out_send","value":key}]});
+    b.handle(&approve("UA")).await?;
+    assert!(b.db.get("mock:chat.postMessage")?.is_null());
+    b.handle(&approve("UOWNER")).await?;
+    let post = b.db.take("mock:chat.postMessage")?;
+    assert_eq!(post["channel"], "C12345");
+    assert_eq!(post["username"], "Example via Breezy");
+    assert_eq!(post["text"], "looks good");
+    assert_eq!(post["blocks"][0]["text"]["type"], "plain_text");
+    b.handle(&approve("UOWNER")).await?;
+    assert!(b.db.get("mock:chat.postMessage")?.is_null());
+    assert_eq!(
+        b.send_draft("D1", "expired", true).await?,
+        "Already used or expired."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn channel_resources_apply_membership_and_consent() -> Result<()> {
+    let b = history_fixture()?;
+    b.db.put("fixture:pins.list",&json!({"items":[
+        {"channel":"C12345","type":"message","message":{"user":"UA","text":"good post","ts":"1.1"}},
+        {"channel":"C12345","type":"message","message":{"user":"UNEW","text":"unapproved","ts":"1.2"}},
+        {"channel":"C12345","type":"message","message":{"user":"UB","text":"muted","thread_ts":"1.3","ts":"2.3"}},
+        {"channel":"COTHER","type":"message","message":{"user":"UA","text":"foreign","ts":"1.4"}}
+    ]}),DAY)?;
+    b.db.put("mute:history:C12345:1.3:UB", &json!(true), DAY)?;
+    let pins = b.channel_resources("C12345", "UA", true, "").await?;
+    assert!(
+        pins.contains("good post")
+            && !pins.contains("unapproved")
+            && !pins.contains("foreign")
+            && !pins.contains("muted")
+    );
+    b.db.put("fixture:bookmarks.list",&json!({"bookmarks":[
+        {"channel_id":"C12345","title":"Guide","link":"https://example.org/guide"},
+        {"channel_id":"C12345","title":"Signed","link":"https://example.org/guide?signature=abc"}
+    ]}),DAY)?;
+    let bookmarks = b.channel_resources("C12345", "UA", false, "").await?;
+    assert!(bookmarks.contains("Guide") && !bookmarks.contains("Signed"));
+    let mut info = b.db.get("fixture:conversations.info")?;
+    info["channel"]["is_private"] = json!(true);
+    b.db.put("fixture:conversations.info", &info, DAY)?;
+    b.db.take("mock:pins.list")?;
+    assert!(b.channel_resources("C12345", "UA", true, "").await.is_err());
+    assert!(b.db.get("mock:pins.list")?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pinned_question_skips_history_and_routing_calls() -> Result<()> {
+    let b = history_fixture()?;
+    b.db.put("fixture:ai", &json!("The manual."), DAY)?;
+    b.db.put("fixture:turn:1",&json!({"status":"completed","id":"resp_pin","model":"gpt-6.1-terra",
+        "output":[{"type":"function_call","name":"read_pins","arguments":"{\"query\":\"\"}","id":"fc_pin","call_id":"pin","status":"completed"}]}),DAY)?;
+    b.db.put("fixture:pins.list",&json!({"items":[{"type":"message","channel":"C12345","message":{"user":"UB","text":"The launch manual","ts":"1.1"}}]}),DAY)?;
+    b.handle(&json!({"event":{"type":"app_mention","user":"UA","channel":"C12345","ts":"5.1","text":"<@UBOT123> check what's pinned in this channel"}})).await?;
+    assert_eq!(b.db.get("mock:pins.list")?["channel"], "C12345");
+    assert!(b.db.get("mock:conversations.history")?.is_null());
+    assert!(
+        b.db.get("mock:request:2")?["input"]
+            .to_string()
+            .contains("The launch manual")
+    );
+    assert_eq!(b.db.get("mock:ai")?, 2);
+    Ok(())
+}

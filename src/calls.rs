@@ -16,6 +16,7 @@ fn project_question(prompt: &str) -> bool {
             "slack posts",
             "slack history",
             "search slack",
+            "check slack",
             "slack discussions",
             "hack club",
             "this project",
@@ -55,6 +56,41 @@ fn repo_search() -> Value {
         "search_repo",
         "Search the pinned clone. Batch literals with |. For more, prefix the same query with @<next_offset> and a space.",
     )
+}
+
+pub(crate) fn channel_resource(q: &str) -> Option<&'static str> {
+    if q.contains("<#") || q.contains("/archives/") {
+        return None;
+    }
+    if [
+        "channel bookmarks",
+        "bookmarks here",
+        "bookmarked links",
+        "channel resources",
+        "bookmarks in this channel",
+    ]
+    .iter()
+    .any(|s| q.contains(s))
+    {
+        Some("read_bookmarks")
+    } else if ["pinned", "channel pins", "the pins", "pins here"]
+        .iter()
+        .any(|s| q.contains(s))
+        && ![
+            "version",
+            "dependency",
+            "dependencies",
+            "commit",
+            "vm",
+            "sandbox",
+        ]
+        .iter()
+        .any(|s| q.contains(s))
+    {
+        Some("read_pins")
+    } else {
+        None
+    }
 }
 
 fn catalog(prompt: &str, owner_dm: bool, projects: bool, has_context: bool) -> Vec<Value> {
@@ -127,6 +163,17 @@ fn catalog(prompt: &str, owner_dm: bool, projects: bool, has_context: bool) -> V
             "Find recent threads here. Query an optional phrase.",
         );
     }
+    match channel_resource(&text) {
+        Some("read_pins") => add(
+            "read_pins",
+            "Find pinned messages here by keyword. Empty lists recent pins.",
+        ),
+        Some("read_bookmarks") => add(
+            "read_bookmarks",
+            "Channel bookmarks and resource links here. Optional keyword.",
+        ),
+        _ => (),
+    }
     if asks(&["skill", "workflow", "template"]) {
         add(
             "read_skill",
@@ -148,12 +195,85 @@ fn catalog(prompt: &str, owner_dm: bool, projects: bool, has_context: bool) -> V
     tools
 }
 
+// Discovery exposes only readers that could be called in this signed turn.
+// Never carry a previous user's permissions forward with conversational context.
+fn scoped_readers(topic: &str, owner_dm: bool, owner: bool, dm: bool, context: bool) -> Vec<Value> {
+    let mut tools = catalog(topic, owner_dm, owner, context);
+    if dm {
+        tools.retain(|v| {
+            !matches!(
+                s(&v["name"]),
+                "read_pins" | "read_bookmarks" | "list_threads"
+            )
+        });
+    }
+    tools
+}
+
+fn discovery(owner: bool, dm: bool) -> Value {
+    let mut topics = String::from(
+        "Find readers for thread history, message links, channel details, skills, YSWS",
+    );
+    if !dm {
+        topics.push_str(", discussions, pins, bookmarks");
+    }
+    if owner {
+        topics.push_str(", public Slack search");
+    }
+    if owner && dm {
+        topics.push_str(", deployed source");
+    }
+    reader("search_tools", &topics)
+}
+
+fn discover(query: &str, owner: bool, dm: bool) -> Vec<Value> {
+    let q = query.to_ascii_lowercase().replace('_', " ");
+    let mut topic = q.clone();
+    for (term, hint) in [
+        ("history", "this thread"),
+        ("replies", "this thread"),
+        ("read thread", "this thread"),
+        ("threads", "recent threads"),
+        ("discussion", "recent threads"),
+        ("link", "permalink"),
+        ("channel", "channel info"),
+        ("search", "search slack"),
+        ("public", "search slack"),
+        ("pins", "channel pins"),
+        ("bookmark", "channel bookmarks"),
+        ("source", "your source"),
+        ("build", "your implementation"),
+    ] {
+        if q.contains(term) {
+            topic.push(' ');
+            topic.push_str(hint);
+        }
+    }
+    let mut tools = scoped_readers(&topic, owner && dm, owner, dm, false);
+    tools.sort_by_cached_key(|v| {
+        let name = s(&v["name"]).replace('_', " ");
+        let score = q
+            .split_whitespace()
+            .filter(|word| {
+                word.len() > 2
+                    && (name.contains(word)
+                        || s(&v["description"]).to_ascii_lowercase().contains(word))
+            })
+            .count();
+        std::cmp::Reverse((q.contains(&name), score))
+    });
+    tools.truncate(2);
+    tools
+}
+
 fn name_for_display(name: &str) -> &'static str {
     match name {
         "ysws_lookup" => "Hack Club programs",
         "ask_specialist" => "Second opinion",
         "inspect_build" => "Deployed source",
         "read_thread" => "Thread history",
+        "read_pins" => "Pinned messages",
+        "read_bookmarks" => "Channel bookmarks",
         "list_threads" => "Recent threads",
         "read_replies" => "Thread replies",
         "search_tools" => "Finding tools",
@@ -229,6 +349,10 @@ impl Bot {
                         .await?
                         .permalink(query)
                 }
+            }
+            "read_pins" | "read_bookmarks" if !channel.starts_with('D') => {
+                self.channel_resources(&channel, &user, name == "read_pins", query)
+                    .await
             }
             "list_threads" if !channel.starts_with('D') => {
                 self.recent_threads(&channel, query).await
@@ -345,9 +469,14 @@ impl Bot {
             || (recent_links && repository::related(prompt))
             || prompt.to_ascii_lowercase().contains("that repo")
             || prompt.to_ascii_lowercase().contains("this repo");
-        let repo_task = repository::related(prompt)
-            || (follow && (recent_links || prior.iter().take(2).any(|v| repository::related(v))));
-        let mut tools = catalog(
+        let dm = channel.starts_with('D');
+        let lower = prompt.to_ascii_lowercase();
+        let resource = !dm && channel_resource(&lower).is_some();
+        let repo_task = !resource
+            && (repository::related(prompt)
+                || (follow
+                    && (recent_links || prior.iter().take(2).any(|v| repository::related(v)))));
+        let mut tools = scoped_readers(
             if repo_task && !repository::related(prompt) {
                 "the repo"
             } else {
@@ -355,13 +484,33 @@ impl Bot {
             },
             self.privileged(&user, &channel),
             is_owner,
+            dm,
             input
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|v| s(&v["content"]).starts_with("[Thread context]")),
         );
-        let mut repo = if links.is_empty() && (follow || !repo_task) && !economy::fresh_only(prompt)
+        if follow
+            && !["shorter", "simpler", "rewrite", "say that again"]
+                .iter()
+                .any(|s| lower.contains(s))
+            && !repo_task
+            && tools.iter().all(|v| v["name"] == "read_thread")
+            && let Some(previous) = prior.first()
+            && !projects::private(previous)
+            && !previous.starts_with('!')
+        {
+            for tool in scoped_readers(previous, is_owner && dm, is_owner, dm, false) {
+                if tools.iter().all(|v| v["name"] != tool["name"]) {
+                    tools.push(tool);
+                }
+            }
+        }
+        let mut repo = if !resource
+            && links.is_empty()
+            && (follow || !repo_task)
+            && !economy::fresh_only(prompt)
         {
             repository::Repo::previous(self, &user, &channel, &thread)
         } else {
@@ -462,7 +611,7 @@ impl Bot {
         }
         // Direct matches cost no discovery call. On ambiguous requests Rig can
         // load at most two scoped readers without seeing the full catalog.
-        if repo.is_none() && !repo_task && !channel.starts_with('D') {
+        if repo.is_none() && !repo_task && !channel.is_empty() {
             let q = prompt.to_ascii_lowercase();
             if tools.len() > 2
                 || tools.is_empty()
@@ -481,12 +630,11 @@ impl Bot {
                     .iter()
                     .any(|s| q.contains(s))
             {
+                if resource {
+                    tools.sort_by_key(|v| !matches!(s(&v["name"]), "read_pins" | "read_bookmarks"));
+                }
                 tools.truncate(2);
-                tools.push(reader("search_tools", if is_owner {
-                    "Load readers by topic: threads, history, links, channel details, skills or public search."
-                } else {
-                    "Load readers by topic: threads, history, links, channel details or skills."
-                }));
+                tools.push(discovery(is_owner, dm));
             }
         }
         if work == Work::Deep && !self.pace()?.1 && !user.is_empty() {
@@ -514,12 +662,33 @@ impl Bot {
         if repo.as_ref().is_some_and(|r| !r.has_evidence()) && (!resumed || named_file) {
             params["tool_choice"] = json!({"type":"function","name":"read_repo"});
         } else if repo.is_none()
-            && repo_task
+            && (repo_task
+                || !resource
+                    && [
+                        "search slack",
+                        "look in slack",
+                        "check slack",
+                        "search on slack",
+                    ]
+                    .iter()
+                    .any(|s| lower.contains(s)))
             && is_owner
             && !identity::asks_about_self(&prompt.to_ascii_lowercase())
             && tools.iter().any(|v| v["name"] == "search_public")
         {
             params["tool_choice"] = json!({"type":"function","name":"search_public"});
+        }
+        if repo.is_none()
+            && !repo_task
+            && (resource || lower.contains("threads") || lower.contains("recent discussions"))
+            && let Some(tool) = tools.iter().find(|v| {
+                matches!(
+                    s(&v["name"]),
+                    "read_pins" | "read_bookmarks" | "list_threads"
+                )
+            })
+        {
+            params["tool_choice"] = json!({"type":"function","name":tool["name"]});
         }
         params["parallel_tool_calls"] = json!(false);
         params["tools"] = Value::Array(tools);
@@ -577,21 +746,7 @@ impl Bot {
                     query.len() <= 120 && !query.chars().any(char::is_control),
                     "invalid topic"
                 );
-                let mut topic = query.to_ascii_lowercase();
-                for (term, hint) in [
-                    ("history", "this thread"),
-                    ("threads", "recent threads"),
-                    ("link", "permalink"),
-                    ("channel", "channel info"),
-                    ("search", "search slack"),
-                ] {
-                    if topic.contains(term) {
-                        topic.push(' ');
-                        topic.push_str(hint);
-                    }
-                }
-                let mut loaded = catalog(&topic, false, is_owner, false);
-                loaded.truncate(2);
+                let loaded = discover(query, is_owner, dm);
                 let names = loaded
                     .iter()
                     .map(|v| s(&v["name"]))
@@ -612,6 +767,7 @@ impl Bot {
                 )?;
                 continue;
             }
+            let mut failed = false;
             let mut result = if used.insert((name.to_owned(), query.to_owned())) {
                 let status = match name {
                     "search_public"
@@ -651,7 +807,10 @@ impl Bot {
                     ("search_repo", Some(opened)) => opened.search(self, query).await,
                     _ => self.read_tool(name, query, token, repo_task).await,
                 };
-                data.unwrap_or_else(|_| "No accessible result. Do not guess.".into())
+                data.unwrap_or_else(|_| {
+                    failed = true;
+                    "Lookup unavailable. This is not evidence of no matches. Try another relevant reader or explain the gap.".into()
+                })
             } else {
                 "Already checked. Use the prior result.".into()
             };
@@ -701,6 +860,18 @@ impl Bot {
                 if remaining.is_empty() {
                     params["tool_choice"] = json!("none");
                 }
+            }
+            if failed
+                && !discovered
+                && repo.is_none()
+                && !repo_task
+                && round == 0
+                && !matches!(name, "read_replies" | "ask_specialist")
+            {
+                let remaining = params["tools"].as_array_mut().unwrap();
+                remaining.retain(|v| v["name"] != name && v["name"] != "search_tools");
+                remaining.push(discovery(is_owner, dm));
+                params["tool_choice"] = json!("auto");
             }
             session.answer(call, result)?;
         }
@@ -909,6 +1080,90 @@ mod agent_tests {
         assert!(ask(&b, "list threads").await.is_err());
         assert!(b.db.get("mock:conversations.replies")?.is_null());
         assert_eq!(b.db.get("mock:ai")?, 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_reader_recovers_through_scoped_discovery() -> Result<()> {
+        let b = crate::tests::fixture();
+        b.db.put("fixture:turn:1", &tool("read_pins", "", "pin"), DAY)?;
+        b.db.put(
+            "fixture:turn:2",
+            &tool("search_tools", "channel bookmarks", "find"),
+            DAY,
+        )?;
+        b.db.put(
+            "fixture:turn:3",
+            &tool("read_bookmarks", "manual", "ref"),
+            DAY,
+        )?;
+        b.db.put("fixture:conversations.info",&json!({"channel":{"id":"C1","is_member":true,"is_archived":false,"is_ext_shared":false,"is_private":false,"is_channel":true}}),DAY)?;
+        b.db.put("fixture:bookmarks.list",&json!({"bookmarks":[{"title":"Manual","link":"https://example.org/docs","channel_id":"C1"}]}),DAY)?;
+        assert_eq!(ask(&b, "find the pinned manual").await?, "Complete.");
+        assert_eq!(
+            b.db.get("mock:request:1")?["tool_choice"]["name"],
+            "read_pins"
+        );
+        assert_eq!(
+            b.db.get("mock:request:2")?["tools"][0]["name"],
+            "search_tools"
+        );
+        let final_turn = b.db.get("mock:request:4")?;
+        assert!(
+            final_turn["input"]
+                .to_string()
+                .contains("https://example.org/docs")
+        );
+        assert!(final_turn.get("tools").is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dm_discovery_and_followups_keep_readers_scoped() -> Result<()> {
+        assert!(discover("inspect_build", false, true).is_empty());
+        assert!(discover("inspect_build", true, false).is_empty());
+        assert_eq!(
+            discover("inspect_build", true, true)[0]["name"],
+            "inspect_build"
+        );
+        assert!(discover("pins bookmarks recent threads", true, true).is_empty());
+        let b = crate::tests::fixture();
+        b.db.put("running:rig", &json!(true), DAY)?;
+        b.db.put("fixture:ai", &json!("Done."), DAY)?;
+        let run = || control::Run {
+            user: "UA".into(),
+            channel: "D1".into(),
+            thread: "1.0".into(),
+            key: "running:rig".into(),
+            stream: Default::default(),
+        };
+        for (i, previous, prompt, name) in [
+            (1, "", "find the discussion in here", "search_tools"),
+            (
+                2,
+                "what is the channel topic",
+                "go deeper",
+                "get_channel_info",
+            ),
+            (
+                3,
+                "[Other member UOWNER] inspect your code",
+                "go deeper",
+                "",
+            ),
+        ] {
+            let input =
+                json!([{"role":"user","content":previous},{"role":"user","content":prompt}]);
+            control::RUN
+                .scope(
+                    run(),
+                    b.consult(input, agent::VOICE, Work::Chat, prompt, ""),
+                )
+                .await?;
+            let req = b.db.get(&format!("mock:request:{i}"))?;
+            assert_eq!(s(&req["tools"][0]["name"]), name);
+            assert!(!req["tools"].to_string().contains("inspect_build"));
+        }
         Ok(())
     }
 

@@ -49,23 +49,43 @@
     "scopes": {
       "bot": [
         "app_mentions:read",
+        "assistant:write",
+        "bookmarks:read",
+        "canvases:read",
+        "canvases:write",
         "channels:history",
         "channels:read",
+        "chat:write",
+        "chat:write.customize",
+        "chat:write.public",
+        "commands",
+        "emoji:read",
+        "files:read",
+        "files:write",
         "groups:history",
         "groups:read",
         "im:history",
-        "chat:write",
-        "commands",
+        "im:read",
+        "im:write",
+        "mpim:history",
+        "mpim:read",
+        "pins:read",
+        "reactions:read",
         "reactions:write",
-        "files:write",
-        "assistant:write",
+        "search:read.files",
         "search:read.public",
-        "users:read",
         "search:read.users",
-        "canvases:write",
-        "files:read",
-        "chat:write.public",
-        "mpim:read"
+        "team:read",
+        "usergroups:read",
+        "users.profile:read",
+        "users:read",
+        "users:read.email"
+      ],
+      "user": [
+        "search:read.im",
+        "search:read.mpim",
+        "search:read.private",
+        "search:read.public"
       ]
     }
   },
@@ -73,13 +93,17 @@
     "event_subscriptions": {
       "request_url": "https://breezy.fazin.hackclub.app/slack/events",
       "bot_events": [
-        "app_home_opened",
         "agent_session_stopped",
+        "app_context_changed",
+        "app_home_opened",
         "app_mention",
+        "assistant_thread_context_changed",
+        "assistant_thread_started",
         "member_joined_channel",
         "message.channels",
         "message.groups",
-        "message.im"
+        "message.im",
+        "message.mpim"
       ]
     },
     "interactivity": {

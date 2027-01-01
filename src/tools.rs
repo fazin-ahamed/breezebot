@@ -152,6 +152,7 @@ impl Bot {
             "files.info"
                 | "files.list"
                 | "users.info"
+                | "pins.list"
                 | "conversations.info"
                 | "conversations.members"
                 | "conversations.history"
@@ -189,6 +190,10 @@ impl Bot {
                 "search:read.public",
                 "files:write",
                 "reactions:write",
+                "users:read.email",
+                "chat:write.customize",
+                "pins:read",
+                "bookmarks:read",
             ]
             .map(|name| raw.split(',').any(|s| s.trim() == name));
             let key = "directory:grants";

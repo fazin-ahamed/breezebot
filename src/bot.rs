@@ -79,6 +79,24 @@ pub(crate) fn route(prompt: &str) -> (&str, &str) {
     }
     let lower = request.to_ascii_lowercase();
     let bare = lower.trim_end_matches(['?', '!', '.', ' ']);
+    if let Some(start) = request.find("<@")
+        && let Some((_, tail)) = request[start..].split_once('>')
+        && matches!(
+            tail.trim_end_matches(['?', '.', ' '])
+                .to_ascii_lowercase()
+                .as_str(),
+            "'s email" | "’s email" | "'s slack email" | "’s slack email"
+        )
+        && matches!(
+            &lower[..start],
+            "what is " | "what's " | "whats " | "find " | "get " | ""
+        )
+    {
+        return (
+            "!profile_email",
+            &request[start..request.len() - tail.len()],
+        );
+    }
     if lower.starts_with("every ")
         && lower[6..].split([' ', ',']).next().is_some_and(|d| {
             matches!(
@@ -247,7 +265,20 @@ pub(crate) fn route(prompt: &str) -> (&str, &str) {
         ("find in this channel ", "!here"),
         ("search this channel for ", "!here"),
         ("compare slack sources about ", "!compare"),
+        ("post as me in ", "!post_as_me"),
+        ("post as me to ", "!post_as_me"),
+        ("send as me to ", "!post_as_me"),
         ("draft a post to ", "!post"),
+        ("search my private channels for ", "!private_search"),
+        ("search private channels for ", "!private_search"),
+        ("search private slack for ", "!private_search"),
+        ("search my dms for ", "!dm_search"),
+        ("search my messages for ", "!dm_search"),
+        ("find the slack email for ", "!profile_email"),
+        ("what's the email for ", "!profile_email"),
+        ("what is the email for ", "!profile_email"),
+        ("get the email for ", "!profile_email"),
+        ("email for ", "!profile_email"),
         ("create a canvas in ", "!canvas"),
         ("append to canvas ", "!append"),
         ("correct the record ", "!correct"),
@@ -973,6 +1004,55 @@ impl Bot {
                 )
                 .await;
         };
+        // Resolve sensitive requests before channel routing, memory or model tools.
+        if matches!(
+            cmd,
+            "!private_search" | "!dm_search" | "!profile_email" | "!post_as_me"
+        ) {
+            if !self.privileged(user, channel) {
+                return self
+                    .post(
+                        channel,
+                        thread,
+                        "only the owner can do that in a DM.",
+                        vec![],
+                    )
+                    .await;
+            }
+            self.audit(user, cmd);
+            let args = route(prompt).1;
+            if cmd == "!post_as_me" {
+                return match self.draft(channel, cmd, args).await {
+                    Ok((preview, key)) => {
+                        self.post(
+                            channel,
+                            thread,
+                            &preview,
+                            vec![
+                                button("out_send", "Post as me", &key),
+                                button("out_cancel", "Discard", &key),
+                            ],
+                        )
+                        .await
+                    }
+                    Err(e) => self.post(channel, thread, &explain(&e), vec![]).await,
+                };
+            }
+            let result = self
+                .private_slack_lookup(user, channel, cmd, args, token)
+                .await;
+            if self.cancelled() || !self.consented(user)? || self.banned(user)? {
+                return Ok(());
+            }
+            return self
+                .post(
+                    channel,
+                    thread,
+                    &result.unwrap_or_else(|e| explain(&e)),
+                    vec![],
+                )
+                .await;
+        }
         let pref = intelligence::preference(prompt);
         if (!implicit || continuing)
             && pref.is_some_and(|(slot, _, explicit)| {
@@ -1054,9 +1134,14 @@ impl Bot {
                 self.rate(user, channel, s(&last["id"]), "bad", &last)?;
             }
         }
+        let resource = !channel.starts_with('D') && calls::channel_resource(&lower).is_some();
         let scope = format!("input:channels:{channel}:{thread}:{user}");
         let mut targets = thread::targets(prompt, &self.workspace);
-        if targets.is_empty() && !prompt.contains("<#") && !prompt.contains("/archives/") {
+        if !resource
+            && targets.is_empty()
+            && !prompt.contains("<#")
+            && !prompt.contains("/archives/")
+        {
             if !channel.starts_with('D')
                 && cmd != "!here"
                 && lower.contains("this channel")
@@ -1203,6 +1288,7 @@ impl Bot {
             || (!implicit && repository::related(prompt) && !context.evidence.is_empty())
             || repository::handoff(&before, user, prompt)
             || (!implicit && !repository::links(prompt).is_empty())
+            || (resource && (!implicit || direct))
             || updates.is_some()
             || local.is_some()
             || person.is_some()

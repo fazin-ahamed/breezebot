@@ -170,6 +170,10 @@ impl Bot {
                         | "!mail_threads"
                         | "!email"
                         | "!reply_email"
+                        | "!profile_email"
+                        | "!post_as_me"
+                        | "!private_search"
+                        | "!dm_search"
                         | "!memory"
                         | "!erase"
                         | "!bookmark"
@@ -893,5 +897,102 @@ impl Bot {
             }
         }
         Ok(answer)
+    }
+}
+
+impl Bot {
+    // Bind the source to the current conversation, never a model-supplied ID.
+    pub(crate) async fn channel_resources(
+        &self,
+        channel: &str,
+        user: &str,
+        pins: bool,
+        query: &str,
+    ) -> Result<String> {
+        self.channel_access(channel, user, channel).await?;
+        let mut hits = vec![];
+        let term = query.to_lowercase();
+        if pins {
+            let data = self.slack("pins.list", json!({"channel":channel})).await?;
+            for item in data["items"]
+                .as_array()
+                .context("missing pins")?
+                .iter()
+                .take(100)
+            {
+                let m = &item["message"];
+                let text = s(&m["text"]).trim();
+                let ts = s(&m["ts"]);
+                let author = s(&m["user"]);
+                if item["type"] != "message"
+                    || item["channel"] != channel
+                    || !self.human_message(m)
+                    || !newer(ts, "")
+                    || text.is_empty()
+                    || author.is_empty()
+                    || author == self.id
+                    || projects::private(text)
+                    || comment(text)
+                    || !text.to_lowercase().contains(&term)
+                    || community::asks_activity(&text.to_ascii_lowercase())
+                    || bot::route(&community::clean(text, &self.id))
+                        .0
+                        .starts_with('!')
+                {
+                    continue;
+                }
+                let root = m["thread_ts"].as_str().unwrap_or(ts);
+                let watch = self.db.get(&format!("watch:{channel}:{root}"))?;
+                let (allowed, cutoff) = self.thread_access(channel, root, author, &watch)?;
+                if allowed
+                    && newer(ts, s(&cutoff))
+                    && watch["active"] != false
+                    && watch["private_lookup"] != true
+                {
+                    hits.push(json!([
+                        cut(text, 400),
+                        format!(
+                            "{}archives/{channel}/p{}",
+                            self.workspace,
+                            ts.replace('.', "")
+                        )
+                    ]));
+                    if hits.len() == 8 {
+                        break;
+                    }
+                }
+            }
+        } else {
+            let data = self
+                .slack("bookmarks.list", json!({"channel_id":channel}))
+                .await?;
+            for item in data["bookmarks"]
+                .as_array()
+                .context("missing bookmarks")?
+                .iter()
+                .take(100)
+            {
+                let title = s(&item["title"]);
+                let link = s(&item["link"]);
+                if item["channel_id"] == channel
+                    && title.to_lowercase().contains(&term)
+                    && !projects::private(title)
+                    && !projects::private(link)
+                    && link.len() <= 500
+                    && reqwest::Url::parse(link).is_ok_and(|url| {
+                        url.scheme() == "https"
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.query().is_none()
+                    })
+                {
+                    hits.push(json!([cut(title, 120), link]));
+                    if hits.len() == 8 {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(json!({"eligible_matches":hits,"sample_limit":100,"result_limit":8}).to_string())
     }
 }
