@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { SlackError } from "../src/slack/client";
+import { prepareChannelRead } from "../src/core/access";
+import { slackTools } from "../src/tools/slack";
+import { mediaTools } from "../src/tools/media";
 import { setConsent } from "../src/core/people";
 import type { Turn } from "../src/core/turn";
 import { projectRoster, wantsRoster } from "../src/tools/roster";
@@ -233,4 +237,115 @@ test("a public channel becoming private mid-lookup invalidates the evidence", as
   expect(checks).toBe(2);
   expect(result.error).toContain("visibility");
   expect(JSON.stringify(result)).not.toContain("hidden reviewer");
+});
+
+async function joinFixture() {
+  const { app } = await world();
+  const channel = { id: home, name: "phantom", is_member: false, is_private: false, is_archived: false, is_shared: false };
+  const calls: string[] = [];
+  const joins: string[] = [];
+  const state = { deny: false, flip: false };
+  const call = app.slack.call;
+  app.slack.call = (async (method: string, p: any, opts: any) => {
+    calls.push(method);
+    if (method === "conversations.info") return { channel: { ...channel, id: p.channel } };
+    if (method === "conversations.join") {
+      joins.push(p.channel);
+      if (state.deny) throw new SlackError(method, "missing_scope");
+      channel.is_member = true;
+      if (state.flip) channel.is_private = true;
+      return { channel };
+    }
+    if (method === "assistant.search.context")
+      return {
+        results: {
+          channels: [{ name: "phantom", permalink: "https://hackclub.slack.com/archives/" + home }],
+          messages: [
+            {
+              channel_id: "COTHER001",
+              author_user_id: "UCLAIM001",
+              content: "phantom reviewer here",
+              message_ts: "1780000000.000002",
+            },
+          ],
+        },
+      };
+    if (method === "pins.list")
+      return { items: [{ message: { user: OWNER, text: "Reviewers: <@UPINNED01>", ts: "1780000000.000001" } }] };
+    return call(method, p, opts);
+  }) as any;
+  const ctx = { app, turn: turn() };
+  const run = (name: string) =>
+    [...slackTools, ...mediaTools].find((d) => d.name === name)!.run({ channel: home, query: "reviewers" }, ctx);
+  return { app, ctx, calls, joins, state, channel, run };
+}
+
+test("a roster joins the exact public project, then reads pins and history without joining search hits", async () => {
+  const { ctx, joins, calls } = await joinFixture();
+  const result: any = await projectRoster.run(args, ctx);
+  expect(joins).toEqual([home]);
+  expect(calls.indexOf("pins.list")).toBeGreaterThan(calls.indexOf("conversations.join"));
+  expect(calls).toContain("conversations.history");
+  expect(result.matches.map((x: any) => x.basis)).toContain("pinned list");
+});
+test("concurrent targeted reads share a join and refresh both channel caches", async () => {
+  const { app, run, joins, calls } = await joinFixture();
+  app.store.put("channels:joined", [], 60000);
+  await run("channel_info");
+  expect(joins).toHaveLength(0);
+  await Promise.all(["read_channel", "read_thread", "list_files", "pins_and_bookmarks", "search_slack"].map(run));
+  expect(joins).toEqual([home]);
+  expect(app.store.get("channels:joined")).toBeNull();
+  expect(app.store.get<any>("channel:" + home).isMember).toBe(true);
+  expect(calls).toContain("files.list");
+  expect(calls).toContain("conversations.replies");
+  await run("read_channel");
+  expect(joins).toHaveLength(1);
+});
+test("plain channel names resolve only to a verified exact public match", async () => {
+  const {ctx,joins} = await joinFixture();
+  const read = slackTools.find(d => d.name === "read_channel")!;
+  await expect(read.run({channel:"#phant"}, ctx)).rejects.toThrow("match");
+  expect(joins).toHaveLength(0);
+  await read.run({channel:"#phantom"}, ctx);
+  expect(joins).toEqual([home]);
+});
+
+test("missing join scope leaves public evidence available and a future request can retry", async () => {
+  const { ctx, state, calls, joins, run } = await joinFixture();
+  state.deny = true;
+  const result: any = await projectRoster.run(args, ctx);
+  expect(result.matches[0].basis).toBe("self-report");
+  expect(result.limitations).toContain("pins and direct history");
+  expect(calls).not.toContain("pins.list");
+  await expect(run("read_thread")).rejects.toThrow("channels:join");
+  state.deny = false;
+  await run("read_thread");
+  expect(joins).toHaveLength(3);
+});
+test("private, shared, archived, read-only, cancelled and changed channels fail closed", async () => {
+  for (const flags of [
+    { is_private: true },
+    { is_shared: true },
+    { is_ext_shared: true },
+    { is_pending_ext_shared: true },
+    { is_org_shared: true },
+    { is_archived: true },
+    { is_im: true },
+    { is_mpim: true },
+    { is_private: undefined },
+  ]) {
+    const { run, joins, channel } = await joinFixture();
+    await run("channel_info");
+    Object.assign(channel, flags);
+    await expect(run("read_channel")).rejects.toThrow();
+    expect(joins).toHaveLength(0);
+  }
+  const { ctx, state, joins, calls, run } = await joinFixture();
+  await expect(prepareChannelRead(ctx.app, { ...ctx.turn, readOnly: true }, home)).rejects.toThrow();
+  await expect(prepareChannelRead(ctx.app, { ...ctx.turn, signal: AbortSignal.abort() }, home)).rejects.toThrow();
+  expect(joins).toHaveLength(0);
+  state.flip = true;
+  await expect(run("read_channel")).rejects.toThrow("membership");
+  expect(calls).not.toContain("conversations.history");
 });

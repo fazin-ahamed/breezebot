@@ -2,19 +2,12 @@
 // text is returned as quoted evidence with a link.
 import { messageText } from "../slack/message";
 import { z } from "zod";
-import { assertReadable, channelInfo, isMember } from "../core/access";
+import { assertReadable, channelInfo, isMember, prepareChannelRead, readChannelId } from "../core/access";
 import { consent, member, memberName } from "../core/people";
 import { replyThread } from "../core/turn";
 import { cut, messageLink, parseMessageLink } from "../slack/text";
 import type { Ctx, Def } from "./common";
 
-const CH = /^[CGD][A-Z0-9]{6,}$/;
-const channelOf = (ctx: Ctx, raw?: string) => {
-  if (!raw) return ctx.turn.channel;
-  const id = raw.match(/<#([CG][A-Z0-9]+)/)?.[1] ?? raw;
-  if (!CH.test(id)) throw new Error("give a channel as #mention or ID");
-  return id;
-};
 const userOf = (raw: string) => raw.match(/[UW][A-Z0-9]{6,}/)?.[0];
 
 // Opted-out people and bots never appear in what the model reads.
@@ -41,7 +34,7 @@ export async function publicChannels(ctx: Ctx): Promise<{ id: string; name: stri
   const cached = ctx.app.store.get<any[]>("channels:joined");
   if (cached) return cached;
   const { items } = await ctx.app.slack.paginate<any>("users.conversations", { types: "public_channel", exclude_archived: true, limit: 200 }, "channels", 3);
-  const list = items.filter((c) => !c.is_ext_shared).map((c) => ({ id: c.id, name: c.name, topic: cut(c.topic?.value ?? "", 80) }));
+  const list = items.filter((c) => !c.is_shared && !c.is_ext_shared && !c.is_org_shared && !c.is_pending_ext_shared).map((c) => ({ id: c.id, name: c.name, topic: cut(c.topic?.value ?? "", 80) }));
   ctx.app.store.put("channels:joined", list, 10 * 60_000);
   return list;
 }
@@ -53,14 +46,14 @@ async function searchPublic(ctx: Ctx, query: string, channel?: string) {
   if (ctx.turn.actionToken) {
     try {
       const r = await ctx.app.slack.call("assistant.search.context", {
-        query: cut(query, 250), action_token: ctx.turn.actionToken, channel_types: ["public_channel"], content_types: ["messages"], limit: 10,
+        query: channel ? `in:<#${channel}> ${cut(query, 210)}` : cut(query, 250), action_token: ctx.turn.actionToken, channel_types: ["public_channel"], content_types: ["messages"], limit: 10,
         ...(channel ? { context_channel_id: channel } : {}),
       });
-      const results = (r.results?.messages ?? []).filter((m: any) => m.author_user_id && consent(ctx.app, m.author_user_id) !== "denied");
+      const results = (r.results?.messages ?? []).filter((m: any) => (!channel || m.channel_id === channel) && m.author_user_id && consent(ctx.app, m.author_user_id) !== "denied");
       if (results.length) return { source: "slack search", results: results.map((m: any) => ({ who: m.author_name, channel: m.channel_name, text: cut(m.content ?? "", 400), link: m.permalink })) };
     } catch { /* fall back to history below */ }
   }
-  const channels = channel ? [{ id: channel, name: (await channelInfo(ctx.app, channel)).name }] : (await publicChannels(ctx)).slice(0, 12);
+  const channels = channel ? [{ id: channel, name: (await prepareChannelRead(ctx.app, ctx.turn, channel)).name }] : (await publicChannels(ctx)).slice(0, 12);
   const found: any[] = [];
   let checked = 0;
   for (const c of channels) {
@@ -87,7 +80,7 @@ export const slackTools: Def[] = [
     input: z.object({ query: z.string().min(2), channel: z.string().optional().describe("channel mention or ID to limit to") }),
     progress: (a) => `searching slack for ${cut(a.query, 60)}`,
     run: async (a, ctx) => {
-      const channel = a.channel ? channelOf(ctx, a.channel) : undefined;
+      const channel = a.channel ? await readChannelId(ctx.app, ctx.turn, a.channel) : undefined;
       if (channel) {
         const info = await assertReadable(ctx.app, ctx.turn, channel);
         if (info.isPrivate) {
@@ -106,8 +99,8 @@ export const slackTools: Def[] = [
     input: z.object({ channel: z.string().optional(), limit: z.number().int().min(1).max(60).optional(), mentioning: z.string().optional().describe("only messages tagging this user ID, e.g. 'who pinged me'") }),
     progress: (a) => `reading ${a.channel ?? "this channel"}`,
     run: async (a, ctx) => {
-      const channel = channelOf(ctx, a.channel);
-      const info = await assertReadable(ctx.app, ctx.turn, channel);
+      const channel = await readChannelId(ctx.app, ctx.turn, a.channel);
+      const info = await prepareChannelRead(ctx.app, ctx.turn, channel);
       const h = await ctx.app.slack.call("conversations.history", { channel, limit: a.mentioning ? 100 : a.limit ?? 30 });
       let messages: any[] = h.messages ?? [];
       const target = a.mentioning && userOf(a.mentioning);
@@ -129,9 +122,9 @@ export const slackTools: Def[] = [
     progress: () => "reading the thread",
     run: async (a, ctx) => {
       const link = a.link_or_ts ? parseMessageLink(a.link_or_ts) : null;
-      const channel = link?.channel ?? channelOf(ctx, a.channel);
+      const channel = link?.channel ?? await readChannelId(ctx.app, ctx.turn, a.channel);
       const ts = link?.thread ?? link?.ts ?? a.link_or_ts ?? replyThread(ctx.turn) ?? ctx.turn.ts;
-      await assertReadable(ctx.app, ctx.turn, channel);
+      await prepareChannelRead(ctx.app, ctx.turn, channel);
       const r = await ctx.app.slack.paginate<any>("conversations.replies", { channel, ts, limit: 100 }, "messages", 2);
       const rows = r.items.filter((m) => readable(ctx, m)).slice(-60);
       return { complete: r.complete, messages: await Promise.all(rows.map((m) => line(ctx, channel, m))) };
@@ -197,7 +190,7 @@ export const slackTools: Def[] = [
     description: "Name, topic, purpose and size of a channel.",
     input: z.object({ channel: z.string().optional() }),
     run: async (a, ctx) => {
-      const channel = channelOf(ctx, a.channel);
+      const channel = await readChannelId(ctx.app, ctx.turn, a.channel);
       await assertReadable(ctx.app, ctx.turn, channel);
       return channelInfo(ctx.app, channel);
     },
@@ -208,8 +201,8 @@ export const slackTools: Def[] = [
     input: z.object({ channel: z.string().optional() }),
     progress: () => "checking pins and bookmarks",
     run: async (a, ctx) => {
-      const channel = channelOf(ctx, a.channel);
-      await assertReadable(ctx.app, ctx.turn, channel);
+      const channel = await readChannelId(ctx.app, ctx.turn, a.channel);
+      await prepareChannelRead(ctx.app, ctx.turn, channel);
       const [pins, marks] = await Promise.allSettled([
         ctx.app.slack.call("pins.list", { channel }),
         ctx.app.slack.call("bookmarks.list", { channel_id: channel }),
@@ -288,7 +281,7 @@ export const slackTools: Def[] = [
     description: "Check whether a member is in a channel.",
     input: z.object({ channel: z.string(), user: z.string() }),
     run: async (a, ctx) => {
-      const channel = channelOf(ctx, a.channel);
+      const channel = await readChannelId(ctx.app, ctx.turn, a.channel);
       const info = await assertReadable(ctx.app, ctx.turn, channel);
       const id = userOf(a.user);
       return { channel: info.name, member: id ? await isMember(ctx.app, channel, id) : false };

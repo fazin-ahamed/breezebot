@@ -3,7 +3,7 @@
 // written up once. Nothing read here is saved to memory.
 import { z } from "zod";
 import { complete } from "../agent/models";
-import { assertReadable } from "../core/access";
+import { ownerToken, prepareChannelRead, readChannelId } from "../core/access";
 import { consent, memberName } from "../core/people";
 import type { App, Turn } from "../core/turn";
 import { messageText } from "../slack/message";
@@ -19,14 +19,6 @@ const MAX_CHUNKS = 6;
 
 const userOf = (raw = "") => raw.match(/[UW][A-Z0-9]{6,}/)?.[0];
 const day = (ts: string) => new Date(Number(ts) * 1000).toISOString().slice(0, 10);
-
-// The owner token is only ever used for the owner, after checking whose it is.
-export async function ownerToken(app: App, turn: Turn): Promise<string | null> {
-  const token = app.config.ownerSearchToken;
-  if (!token || !turn.isOwner) return null;
-  const who = await app.slack.call("auth.test", {}, { token });
-  return who.user_id === turn.user ? token : null;
-}
 
 async function search(app: App, token: string, query: string, types: string[], after: number, pages: number): Promise<Item[]> {
   const out: Item[] = [];
@@ -74,7 +66,7 @@ async function joined(app: App): Promise<{ id: string; name: string }[]> {
 export async function collect(app: App, turn: Turn, target: { kind: "me" | "channel" | "member"; id?: string }, days: number, progress: (s: string) => Promise<void>): Promise<{ items: Item[]; source: string; private: boolean }> {
   const after = Math.floor(now() / 1000) - days * DAY_S;
   if (target.kind === "channel") {
-    const info = await assertReadable(app, turn, target.id!);
+    const info = await prepareChannelRead(app, turn, target.id!);
     await progress(`reading #${info.name}`);
     return { items: await history(app, target.id!, info.name, after), source: `#${info.name}, last ${days} days, with threads`, private: info.isPrivate };
   }
@@ -141,7 +133,7 @@ export const auditTools: Def[] = [
     progress: () => "going through slack",
     run: async (a, { app, turn }) => {
       let id: string | undefined;
-      if (a.target === "channel") id = a.channel?.match(/[CG][A-Z0-9]{6,}/)?.[0] ?? turn.channel;
+      if (a.target === "channel") id = await readChannelId(app, turn, a.channel);
       if (a.target === "member") {
         id = userOf(a.user);
         if (!id) return { error: "tag the member" };

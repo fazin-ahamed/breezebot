@@ -140,7 +140,7 @@ export async function runAgent(app: App, turn: Turn, opts: RunOptions): Promise<
     !optionalCore[d.name] || optionalCore[d.name]!.test(intent) ||
     (d.name === "read_file" && turn.files.length) || (d.name === "skill" && relevantSkills.length)
   )));
-  const ctx = { app, turn };
+  const ctx = { app, turn: opts.readOnly ? { ...turn, readOnly: true } : turn };
   const tools: Record<string, any> = Object.fromEntries(defs.map((d) => [d.name, toTool(d, ctx)]));
   const webAllowed=turn.isOwner||!app.store.get("feature:off:web");
   const loadable = [...new Set([...defs.map((d) => d.group), ...(webAllowed?["web" as const]:[])])];

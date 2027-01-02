@@ -1,8 +1,8 @@
 import { z } from "zod";
+import { joinPublicForRead, ownerToken, publicWorkspaceChannel } from "../core/access";
 import { consent, member } from "../core/people";
 import { readSlackFile } from "../slack/files";
 import { cut, mentionsIn, messageLink, parseMessageLink } from "../slack/text";
-import { ownerToken } from "./audit";
 import type { Ctx, Def } from "./common";
 import { publicChannels, readable } from "./slack";
 
@@ -68,17 +68,7 @@ async function lookup({ project, role }: z.infer<typeof input>, ctx: Ctx) {
       channels.set(
         id,
         call("conversations.info", { channel: id })
-          .then(({ channel: c }) =>
-            c?.id === id &&
-            c.is_private === false &&
-            !c.is_im &&
-            !c.is_mpim &&
-            !c.is_ext_shared &&
-            !c.is_org_shared &&
-            !c.is_archived
-              ? c
-              : null,
-          )
+          .then(({ channel: c }) => publicWorkspaceChannel(c, id) ? c : null)
           .catch(() => {
             signal.throwIfAborted();
             gaps.add("channel checks");
@@ -266,6 +256,15 @@ async function lookup({ project, role }: z.infer<typeof input>, ctx: Ctx) {
     for (const field of [home.topic, home.purpose])
       if (field?.value && consent(app, field.creator ?? "") !== "denied")
         extract(field.value, { basis: "channel description", link: host + "/archives/" + channel });
+    // Join only the exact project channel. Other search hits never trigger joins.
+    if (home.is_member === false && !turn.readOnly) {
+      const joined = await attempt("project channel membership", () => joinPublicForRead(app, turn, channel));
+      if (joined) {
+        channels.delete(channel);
+        home = await publicInfo(channel);
+        if (home?.name !== slug) return { error: "couldn't recheck the project channel" };
+      }
+    }
     if (home.is_member) {
       const pins = await attempt("pins", () => call("pins.list", { channel }));
       for (const item of pins?.items ?? []) {

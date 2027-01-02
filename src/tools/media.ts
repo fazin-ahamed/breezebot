@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { callContext } from "../budget";
-import { assertReadable } from "../core/access";
+import { assertReadable, prepareChannelRead, readChannelId } from "../core/access";
 import { propose } from "../core/confirm";
 import { replyThread } from "../core/turn";
 import { cut } from "../slack/text";
@@ -97,8 +97,8 @@ export const mediaTools: Def[] = [
     description: "Recent files or canvases shared in a channel.",
     input: z.object({ channel: z.string().optional(), canvases_only: z.boolean().optional(), filter: z.string().optional() }),
     run: async (a, ctx) => {
-      const channel = a.channel?.match(/[CG][A-Z0-9]{6,}/)?.[0] ?? ctx.turn.channel;
-      await assertReadable(ctx.app, ctx.turn, channel);
+      const channel = await readChannelId(ctx.app, ctx.turn, a.channel);
+      await prepareChannelRead(ctx.app, ctx.turn, channel);
       const r = await ctx.app.slack.call("files.list", { channel, count: 50, ...(a.canvases_only ? { types: "spaces" } : {}) });
       return (r.files ?? []).filter((f: any) => !a.filter || `${f.name} ${f.title}`.toLowerCase().includes(a.filter.toLowerCase())).slice(0, 30).map((f: any) => ({ id: f.id, name: f.title || f.name, type: f.filetype, by: f.user }));
     },
