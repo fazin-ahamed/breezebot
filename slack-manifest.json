@@ -54,6 +54,7 @@
         "canvases:read",
         "canvases:write",
         "channels:history",
+        "channels:join",
         "channels:read",
         "chat:write",
         "chat:write.customize",
