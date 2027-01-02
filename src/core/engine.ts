@@ -14,6 +14,7 @@ import { cut, mentionsIn, stripMention } from "../slack/text";
 import { DAY, id, now } from "../store";
 import { ALL_TOOLS } from "../tools/index";
 import { setRelay } from "../tools/messaging";
+import { tagRequest } from "./tags";
 import { VERSION } from "../tools/self";
 import { asksBudget, asksCapabilities, budgetText, capabilityAnswer } from "./capabilities";
 import { calledByName, gate, isAck, isPause, joinThread, leaveThread, markReplied, threadState, withoutName } from "./gate";
@@ -186,6 +187,12 @@ export class Engine {
       return;
     }
     if (state?.left_at) joinThread(app, key);
+    const tag = await tagRequest(app, turn).catch(() => "i couldn't confirm the tag went through.");
+    if (tag !== null) {
+      if (tag) await say(tag);
+      markReplied(app, key, event.user, tag || "(tagged a member)");
+      return;
+    }
     const number=calculate(withoutName(text));
     if(number!==null && !event.files?.length && !turn.attached){
       const answer=String(number);
@@ -248,13 +255,18 @@ export class Engine {
     const thread = replyThread(turn);
     const progress = progressReporter(app, turn);
     turn.progress = progress.progress;
-    const timeout = setTimeout(() => (this.queues.get(key)?.running?.controller.abort(new Error("timeout"))), 5 * 60_000);
+    const expire = () => this.queues.get(key)?.running?.controller.abort(new Error("timeout"));
+    let timeout = setTimeout(expire, 5 * 60_000);
     const log = { id: id(), at: now(), meter: { cost: 0 }, model: "", steps: 0, tools: [] as string[], status: "ok" };
     try {
       turn.trace=(name)=>{log.tools.push(name)};
       void progress.thinking();
       const where = turn.isDM ? "a DM" : `channel <#${turn.channel}>${turn.channelType === "group" ? " (private)" : ""}, ${turn.threadTs ? "in a thread" : "starting a thread"}`;
       const gathered = await gather(app, turn, key);
+      if (turn.selfEdit) {
+        clearTimeout(timeout);
+        timeout = setTimeout(expire, 12 * 60_000);
+      }
       const context=gathered.context;
       const math=app.store.get<string>("math:"+key);
       const input=math && /\b(that|it|previous|result|times|multiply|divide|add|subtract)\b/i.test(turn.text)?"Previous local calculation returned "+math+".\n"+gathered.text:gathered.text;

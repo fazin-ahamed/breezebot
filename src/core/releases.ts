@@ -2,6 +2,27 @@ import { readFileSync, realpathSync } from "node:fs";
 import type { App } from "./turn";
 import { now } from "../store";
 export const automatedPaths = ["src/auto/behavior.json", "src/auto/formulas.ts"];
+// Route only instructions from the authenticated owner. Older messages can
+// establish the subject of a follow-up, never authorize the action themselves.
+export function selfEditRequest(text: string, prior: string[] = []) {
+  const own =
+    /\b(?:breezebot|self[- ]?(?:edit|modif\w*|fix)|(?:ur|your)(?: ?self| (?:own )?(?:source|code|repo|bot|output filter|harness)))\b/i;
+  if (
+    /\b(?:don['’]?t|do not|never|without|explain|how (?:do|can|would)|why|can (?:u|you) (?:edit|modify) (?:ur|your) (?:own )?(?:source )?code[?.! ]*$)/i.test(
+      text,
+    )
+  )
+    return false;
+  if (!/\b(?:ed+it|modify|patch|change|fix|implement|push|commit|update|ship|open (?:a )?pr)\b/i.test(text)) return false;
+  return (
+    own.test(text) ||
+    (/\b(?:the (?:ed+it|fix|patch|changes?)|(?:push|commit|ship|fix|patch|ed+it) (?:it|that|this)|open (?:a )?pr)\b/i.test(
+      text,
+    ) &&
+      prior.some((s) => own.test(s) && /\b(?:code|source|repo|ed+it|patch|modify|breezebot)\b/i.test(s)))
+  );
+}
+
 export function releaseState() {
   try {
     return JSON.parse(readFileSync("/opt/breezy/release-state.json", "utf8"));

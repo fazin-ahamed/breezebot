@@ -1,5 +1,6 @@
 // What the model sees: the messages in this thread it hasn't seen yet, with
 // who said them, plus any attached files.
+import { selfEditRequest } from "./releases";
 import { fileInfo, filePart, readSlackFile } from "../slack/files";
 import { messageText } from "../slack/message";
 import { cut, safeOutput } from "../slack/text";
@@ -28,9 +29,12 @@ export async function gather(app: App, turn: Turn, key: string): Promise<Gathere
   let earlierFiles: SlackFile[] = [];
   let request = turn.text;
   const lastSeen = app.store.get<string>(`seen:${key}`);
+  let prior: string[] = [];
   if (turn.threadTs) {
     try {
       const items = await thread(app, turn.channel, turn.threadTs);
+      if (turn.isOwner) prior = items.filter(m => m.user === turn.user && !m.bot_id && !m.subtype &&
+        Number(m.ts) < Number(turn.ts) && Number(turn.ts)-Number(m.ts) < 1800).slice(-10).map(m => String(m.text ?? ""));
       const unseen = items.filter((m) => m.ts !== turn.ts && Number(m.ts) < Number(turn.ts) && (!lastSeen || Number(m.ts) > Number(lastSeen)))
         // Breezy's own replies are already in memory. Opted-out people stay out.
         .filter((m) => m.user && m.user !== app.botId && !m.bot_id && consent(app, m.user) !== "denied")
@@ -52,6 +56,7 @@ export async function gather(app: App, turn: Turn, key: string): Promise<Gathere
       if (lastWithFiles) earlierFiles = lastWithFiles.files;
     } catch { /* the current message still works without history */ }
   }
+  if (turn.isOwner && !turn.readOnly && selfEditRequest(turn.text, prior)) turn.selfEdit = {read:new Set()};
   app.store.put(`seen:${key}`, turn.ts, 8 * 86_400_000);
 
   const context: any[] = [];

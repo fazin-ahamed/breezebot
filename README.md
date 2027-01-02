@@ -5,6 +5,8 @@ Breezy rebuilt in TypeScript on Bun with [Mastra](https://mastra.ai). It replace
 ## What it does
 
 - Chat in DMs, mentions, "breezy ..." and follow-ups in threads. Stays quiet on pauses ("breh one min") and side talk. "stop" cancels a running turn.
+- Ask “can u tag Alex?” after mentioning Alex in the same thread. Breezy checks the account and channel membership before sending a single Slack mention. Ordinary replies cannot trigger pings.
+- The owner can ask for a self-edit in a channel and follow up in that thread. Breezy tests the patch on Instabox and shows the owner a private preview. Only the owner can publish it with Open PR. Existing review and release rules still apply.
 - Asks consent once. "opt out" forgets you.
 - Memory: Mastra observational memory per thread, plus long-term facts with recall, correction and forgetting. Personal notes stay in DMs, channel notes in their channel.
 - Reads what people attach: images, PDFs, Word, Excel and PowerPoint, code and text, canvases, voice and video transcripts, emails, forwarded messages and link previews.

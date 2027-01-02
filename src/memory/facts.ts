@@ -15,7 +15,7 @@ export interface Fact {
   status: "active" | "superseded"; superseded_by: string | null; evidence: string; vector: Uint8Array | null;
 }
 
-const SECRET = /\b(sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)|\b(password|passcode|api[_ ]?key|secret|token)\s*[:=]\s*\S+/i;
+const SECRET = /\b(sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|github_pat_[a-zA-Z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)|\b(password|passcode|api[_ ]?key|secret|token)\s*[:=]\s*\S+/i;
 export const looksSecret = (s: string) => SECRET.test(s);
 
 const vec = (v: Float32Array) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);

@@ -40,7 +40,7 @@ const validRef = (s: string) => /^[a-f0-9]{40}$/.test(s);
 
 export async function prepareFix(app: App, edits: Edit[]) {
   const repo = app.config.selfRepo;
-  const token = app.config.githubToken;
+  const token = process.env.BREEZY_RELEASE_TOKEN || app.config.githubToken;
   if (!token) throw new Error("no GitHub token configured for my repo");
   const info = await api(app, token, "GET", `/repos/${repo}`);
   const head = await api(app, token, "GET", `/repos/${repo}/git/ref/heads/${info.default_branch}`);
@@ -121,7 +121,8 @@ export async function openPr(
   title: string,
   body: string,
 ): Promise<string> {
-  if(fix.repo!=="fazin-ahamed/breezebot" || fix.base!=="main" || fix.files.some(f=>protectedPath(f.path)))throw Error("unexpected release target");
+  if (fix.repo !== "fazin-ahamed/breezebot" || fix.base !== "main" || fix.files.some((f) => protectedPath(f.path)))
+    throw Error("unexpected release target");
   const token = process.env.BREEZY_RELEASE_TOKEN || app.config.githubToken;
   const call = (m: string, p: string, b?: unknown) => api(app, token, m, `/repos/${fix.repo}${p}`, b);
   const head = await call("GET", `/git/ref/heads/${fix.base}`);
@@ -140,10 +141,10 @@ export async function openPr(
   return pr.html_url;
 }
 
-export async function checkFix(app: App, edits: Edit[], progress?: (s: string) => Promise<void>) {
+export async function checkFix(app: App, edits: Edit[], progress?: (s: string) => Promise<void>, signal?: AbortSignal) {
   const fix = await prepareFix(app, edits);
   const script = testScript(fix.repo, fix.sha, fix.files, app.config.testCommand);
-  const r = await runInVm(app, script, { progress, timeout: 580, tail: 6000 });
+  const r = await runInVm(app, script, { progress, signal, timeout: 580, tail: 6000 });
   const testedTree = /BREEZY_TREE=([a-f0-9]{40})\s*$/.exec(r.stdout)?.[1];
   if (r.exit !== 0 || r.timedOut || !testedTree)
     throw Error("sandbox checks failed: " + cut((r.stdout + r.stderr).slice(-1500), 1500));
@@ -154,15 +155,18 @@ export const selfTools: Def[] = [
     name: "read_my_source",
     group: "self",
     owner: true,
-    dm: true,
+    when: (turn) => !turn.readOnly && (turn.isDM || !!turn.selfEdit),
     description:
       "Read my deployed Nest source by relative path. Use before editing. Automatic changes live in src/auto/behavior.json and src/auto/formulas.ts.",
+    progress: () => "reading my deployed source",
     input: z.object({ path: z.string().max(120), offset: z.number().int().nonnegative().optional() }),
     run: async (a, ctx) => {
       const state = releaseState();
       const text = state && localSource(a.path, state.live);
-      if (!text) return { error: "use the github tool for " + ctx.app.config.selfRepo };
-      return { revision: state.live, source: text.slice(a.offset ?? 0, (a.offset ?? 0) + 6000), length: text.length };
+      if (!text) return { error: "file unavailable in the deployed checkout. check the source path." };
+      const source = text.slice(a.offset ?? 0, (a.offset ?? 0) + 6000);
+      if (source) ctx.turn.selfEdit?.read.add(a.path);
+      return { revision: state.live, source, editable: !protectedPath(a.path), length: text.length };
     },
   },
   {
@@ -197,9 +201,9 @@ export const selfTools: Def[] = [
     name: "fix_my_code",
     group: "self",
     owner: true,
-    dm: true,
+    when: (turn) => !turn.readOnly && (turn.isDM || !!turn.selfEdit),
     description:
-      "Fix Breezy's own source: exact edits are tested on the VM (full test suite). Use read_my_source first. Passing edits open a PR. The independent Nest controller auto-merges and deploys approved behavior.json and formulas.ts changes. Other source PRs need owner review.",
+      "Fix Breezy's own source: exact edits are tested on the VM (full test suite). Use read_my_source first. In channels, exact replacements need the owner to preview and confirm the public PR after testing. In DMs passing edits can open a PR. The independent Nest controller auto-merges and deploys approved behavior.json and formulas.ts changes. Other source PRs need owner review.",
     input: z.object({
       title: z.string().max(100),
       why: z.string().max(1000),
@@ -217,10 +221,36 @@ export const selfTools: Def[] = [
     progress: () => "testing the fix on the VM",
     run: async (a, ctx) => {
       if (looksSecret(a.title + " " + a.why)) throw Error("remove secrets before publishing");
-      const fix = await checkFix(ctx.app, a.edits, ctx.turn.progress);
+      const { turn } = ctx;
+      const edit = turn.selfEdit;
+      if (!turn.isOwner || turn.user !== ctx.app.config.ownerId || turn.readOnly || (!turn.isDM && !edit))
+        return { error: "only the owner can request a self-edit" };
+      if (edit?.testing || edit?.outcome) return { error: "this edit is already being handled" };
+      if (edit && a.edits.some((e: Edit) => !edit.read.has(e.path))) return { error: "read each target file first" };
+      if (!turn.isDM && a.edits.some((e: Edit) => !e.find)) return { error: "use exact replacements for channel requests" };
+      const preview = [a.title, a.why, ...a.edits.map((e: Edit) => `${e.path}\n- ${e.find ?? ""}\n+ ${e.replace}`)].join(
+        "\n\n",
+      );
+      if (!turn.isDM && preview.length > 2600)
+        return { error: "split the change into smaller exact edits so the owner can review it" };
+      if (edit) edit.testing = true;
+      let fix;
+      try {
+        fix = await checkFix(ctx.app, a.edits, turn.progress, turn.signal);
+      } catch (error) {
+        turn.signal.throwIfAborted();
+        const message = (error as Error).message;
+        if (edit && !message.includes("must appear exactly once")) {
+          const reason = message.startsWith("sandbox checks failed") ? "sandbox checks failed" : cut(message, 150);
+          edit.outcome = "no changes published. " + reason;
+        }
+        throw error;
+      } finally {
+        if (edit) edit.testing = false;
+      }
       ctx.turn.signal.throwIfAborted();
       const body = `${a.why}\n\nSandbox typecheck, tests, build, runtime and offline replay passed. ${fix.metrics}. Tested tree ${fix.testedTree}.`;
-      if (ctx.app.store.get("auto_fix:off")) {
+      if (!turn.isDM || ctx.app.store.get("auto_fix:off")) {
         propose(
           ctx.app,
           ctx.turn,
@@ -229,9 +259,33 @@ export const selfTools: Def[] = [
           `checks passed. open a PR "${a.title}"?`,
           "Open PR",
         );
-        return { passed: true, waiting: "auto PRs are off; they have an Open PR button" };
+        if (!turn.isDM) {
+          const card = turn.cards.at(-1)!;
+          card.text = "Review the tested changes before opening a public PR";
+          card.blocks[0] = {
+            type: "section",
+            text: { type: "plain_text", text: "Open this public PR after passing checks?\n\n" + preview },
+          };
+        }
+        const waiting = "checks passed. review the changes and click Open PR to publish them. nothing’s been pushed yet.";
+        if (edit) edit.outcome = waiting;
+        return { passed: true, waiting };
       }
-      const url = await openPr(ctx.app, fix, a.title, body);
+      let url;
+      try {
+        url = await openPr(ctx.app, fix, a.title, body);
+      } catch (error) {
+        if (edit) edit.outcome = "checks passed, but i couldn't confirm a PR. " + cut((error as Error).message, 150);
+        throw error;
+      }
+      if (edit)
+        edit.outcome =
+          "checks passed. [opened the PR](" +
+          url +
+          "). " +
+          (ctx.app.store.get("release:request")?.tree === fix.testedTree
+            ? "queued for independent release checks."
+            : "waiting for review.");
       ctx.app.store.audit(ctx.turn.user, "self_fix_pr", url);
       return {
         passed: true,

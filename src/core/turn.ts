@@ -42,6 +42,7 @@ export interface Turn {
   // Only public, permission-independent findings can survive an interrupted job.
   trace?:(name:string)=>void;
   readOnly?:boolean;
+  selfEdit?: { read: Set<string>; outcome?: string; testing?: boolean };
   checkpoint?: (name:string,result:unknown)=>void;
   // Short lines shown to the person while tools run.
   progress: (label: string) => Promise<void>;

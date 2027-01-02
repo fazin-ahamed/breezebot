@@ -41,6 +41,7 @@ export interface Def {
   input: z.ZodType;
   owner?: boolean;
   dm?: boolean;
+  when?: (turn: Turn) => boolean;
   needs?: (c: Config) => boolean;
   feature?: string;
   progress?: (args: any) => string;
@@ -53,6 +54,7 @@ export const MAX_RESULT = 9_000;
 export function available(def: Def, app: App, turn: Turn): boolean {
   if (def.owner && !turn.isOwner) return false;
   if (def.dm && !turn.isDM) return false;
+  if (def.when && !def.when(turn)) return false;
   if (def.needs && !def.needs(app.config)) return false;
   if (!turn.isOwner && app.store.get(`feature:off:${def.feature ?? def.group}`)) return false;
   return true;

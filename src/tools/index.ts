@@ -47,7 +47,14 @@ onConfirm("command", (app, c) => {
   if (c.user !== app.config.ownerId) throw new Error("owner only");
   return callContext.run({ user: c.user, feature: "sandbox" }, async () => c.payload.folder ? JSON.stringify(await processAction(app,c.payload.folder,"start",c.payload.command)) : executeCommand(app, c.payload.command));
 });
-onConfirm("self_pr", async (app, c) => `PR opened: ${await openPr(app, c.payload.fix, c.payload.title, c.payload.body)}`);
+onConfirm("self_pr", async (app, c) => {
+  if (c.user !== app.config.ownerId) throw new Error("owner only");
+  const { fix, title, body } = c.payload;
+  const url = await openPr(app, fix, title, body);
+  app.store.audit(c.user, "self_fix_pr", url);
+  const queued = app.store.get("release:request")?.tree === fix.testedTree;
+  return `opened ${url}. ${queued ? "queued for release checks." : "waiting for review."}`;
+});
 onConfirm("email", (app, c) => sendMail(app, c.payload));
 onConfirm("canvas", async (app: App, c) => {
   const p = c.payload;
