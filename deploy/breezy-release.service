@@ -5,6 +5,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/breezy-release.env
+EnvironmentFile=-/etc/breezy-self.env
 ExecStart=/usr/bin/python3 -B /opt/breezy/control/controller.py
 TimeoutStartSec=420
 UMask=0022

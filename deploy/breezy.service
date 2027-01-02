@@ -7,6 +7,7 @@ Wants=network-online.target
 User=breezy
 Group=breezy
 EnvironmentFile=/etc/breezy.env
+EnvironmentFile=-/etc/breezy-self.env
 Environment=PATH=/opt/breezy/mastra:/opt/breezy:/usr/bin:/bin
 Environment=BREEZY_BIND=0.0.0.0
 Environment=PORT=8083

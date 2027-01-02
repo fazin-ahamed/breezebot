@@ -32,7 +32,7 @@ def git(*args):
 def api(path,body=None):
     req=urllib.request.Request("https://api.github.com/repos/"+REPO+path,
         data=None if body is None else json.dumps(body).encode(),
-        headers={"Authorization":"Bearer "+os.environ["GITHUB_TOKEN"],"User-Agent":"Breezy-Nest-release","Content-Type":"application/json"},
+        headers={"Authorization":"Bearer "+(os.environ.get("BREEZY_RELEASE_TOKEN") or os.environ["GITHUB_TOKEN"]),"User-Agent":"Breezy-Nest-release","Content-Type":"application/json"},
         method="GET" if body is None else "PUT")
     with urllib.request.urlopen(req,timeout=20) as res:
         return json.load(res)

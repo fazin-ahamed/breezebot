@@ -121,7 +121,8 @@ export async function openPr(
   title: string,
   body: string,
 ): Promise<string> {
-  const token = app.config.githubToken;
+  if(fix.repo!=="fazin-ahamed/breezebot" || fix.base!=="main" || fix.files.some(f=>protectedPath(f.path)))throw Error("unexpected release target");
+  const token = process.env.BREEZY_RELEASE_TOKEN || app.config.githubToken;
   const call = (m: string, p: string, b?: unknown) => api(app, token, m, `/repos/${fix.repo}${p}`, b);
   const head = await call("GET", `/git/ref/heads/${fix.base}`);
   if (head.object.sha !== fix.sha) throw new Error("the branch moved while testing; run it again");
