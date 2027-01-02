@@ -142,7 +142,7 @@ export async function openPr(
 export async function checkFix(app: App, edits: Edit[], progress?: (s: string) => Promise<void>) {
   const fix = await prepareFix(app, edits);
   const script = testScript(fix.repo, fix.sha, fix.files, app.config.testCommand);
-  const r = await runInVm(app, script, { progress, timeout: 600, tail: 6000 });
+  const r = await runInVm(app, script, { progress, timeout: 580, tail: 6000 });
   const testedTree = /BREEZY_TREE=([a-f0-9]{40})\s*$/.exec(r.stdout)?.[1];
   if (r.exit !== 0 || r.timedOut || !testedTree)
     throw Error("sandbox checks failed: " + cut((r.stdout + r.stderr).slice(-1500), 1500));

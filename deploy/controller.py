@@ -18,7 +18,7 @@ BUN=ROOT/"mastra/bun"
 BACKUP=ROOT/"last-good.js"
 STATE=ROOT/"release-state.json"
 REPO="fazin-ahamed/breezebot"
-ENV={"PATH":"/usr/bin:/bin:/opt/breezy/mastra","HOME":"/root","GIT_TERMINAL_PROMPT":"0","LC_ALL":"C.UTF-8"}
+ENV={"PATH":"/usr/sbin:/usr/bin:/bin:/opt/breezy/mastra","HOME":"/root","GIT_TERMINAL_PROMPT":"0","LC_ALL":"C.UTF-8"}
 
 
 def run(*cmd,timeout=90,**opts):

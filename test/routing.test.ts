@@ -48,18 +48,19 @@ test("idle pause renews after work, skips busy or replaced runs and only pauses 
     lastActivityAt: "",
   };
   const ops: string[] = [];
-  setCli(async (op) => {
+  setCli(async (op, args) => {
     ops.push(op);
     if (op === "resume") vm.state = "running";
     if (op === "pause") vm.state = "suspended";
     if (op === "exec") {
+      expect(Number(args[args.indexOf("--timeout")+1])).toBeLessThanOrEqual(600);
       await pauseIdleVm(app, Date.now() + 2 * VM_IDLE_MS);
       return { data: { exitCode: 0 }, ok: true };
     }
     return { data: { ...vm }, ok: true };
   });
   try {
-    await runInVm(app, "true");
+    await runInVm(app, "true", {timeout:600});
     const first = app.store.get("vm:idle");
     expect(first.due - Date.now()).toBeGreaterThan(VM_IDLE_MS - 1000);
     await pauseIdleVm(app, first.due - 1);

@@ -8,6 +8,8 @@ class Checks(TestCase):
     def setUp(self):
         root=Path(__file__).resolve().parents[1]
         self.files={path:(root/path).read_text() for path in (BEHAVIOR,FORMULAS)}
+    def test_user_switch_available(self):
+        self.assertIn("/usr/sbin",c.ENV["PATH"].split(":"))
     def test_policy(self):
         validate(self.files)
         for expr in ["process.exit(1)","x / y; export const a=1","x['constructor']","x /* skip */ + y","x()","(x).y"]:

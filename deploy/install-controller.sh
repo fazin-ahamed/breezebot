@@ -39,4 +39,6 @@ systemctl daemon-reload
 systemctl enable --now breezy-release.timer
 systemctl start breezy-release.service
 systemctl is-active breezy-release.timer
+test "$(systemctl show breezy-release.service -p Result --value)" = success
+exit 0
 REMOTE

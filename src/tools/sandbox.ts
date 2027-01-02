@@ -81,7 +81,7 @@ export async function runInVm(app: App, command: string, opts: { progress?: (s: 
   if (!/^m_[A-Za-z0-9]+$/.test(app.config.instaboxMachine) || !app.config.instaboxKey) throw new Error("the sandbox isn't configured");
   if (!command.trim() || command.length > 96_000) throw new Error("give a shorter command");
   if (busy) throw new Error("the VM is busy with another job");
-  const timeout = Math.min(opts.timeout ?? 80, 600);
+  const timeout = Math.min(opts.timeout ?? 80, 590);
   if (vmSecondsToday(app) + timeout > DAILY_SECONDS) throw new Error("today's VM time is used up");
   busy = true;
   const run = cli(app);
