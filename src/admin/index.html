@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Breezy</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/admin/fonts.css">
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <form class="login-box" id="login-form">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 11h16a4.5 4.5 0 1 0-4.5-4.5"/><path d="M3 17h22a4.5 4.5 0 1 1-4.5 4.5"/><path d="M3 23h8"/></svg>
+      <h1>Sign in to Breezy</h1>
+      <p>Send <code>/breezy admin</code> in Slack, then type the code here. A code works once, for two minutes.</p>
+      <label for="code">Code</label>
+      <input id="code" name="code" autocomplete="one-time-code" maxlength="10" required>
+      <button class="primary" type="submit">Sign in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </div>
+
+  <div id="app" class="shell" hidden>
+    <header class="rail">
+      <a class="brand" href="#overview">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 11h16a4.5 4.5 0 1 0-4.5-4.5"/><path d="M3 17h22a4.5 4.5 0 1 1-4.5 4.5"/><path d="M3 23h8"/></svg>
+        <span>Breezy</span>
+      </a>
+      <nav id="nav" aria-label="Sections"></nav>
+      <div class="rail-foot">
+        <span class="live" id="live"><i></i><span>Answering</span></span>
+        <button class="quiet" id="theme" type="button">Dark mode</button>
+        <button class="quiet" id="logout" type="button">Sign out</button>
+      </div>
+    </header>
+    <main id="view" tabindex="-1"></main>
+  </div>
+  <div id="tip" class="tip" role="tooltip" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/admin/app.js" defer></script>
+</body>
+</html>

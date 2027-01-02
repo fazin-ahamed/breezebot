@@ -1,5 +1,5 @@
 [Unit]
-Description=Breezy Slack assistant
+Description=Breezy Slack assistant (Mastra)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,19 +7,32 @@ Wants=network-online.target
 User=breezy
 Group=breezy
 EnvironmentFile=/etc/breezy.env
-Environment=PATH=/opt/breezy:/usr/bin:/bin
+Environment=PATH=/opt/breezy/mastra:/opt/breezy:/usr/bin:/bin
 Environment=BREEZY_BIND=0.0.0.0
 Environment=PORT=8083
+# Keep the runtime small: a fixed heap ceiling and memory given back at once.
+Environment=BUN_JSC_forceRAMSize=100663296
+# Bound JIT code memory on the small Nest instance.
+Environment=BUN_JSC_useJIT=false
+Environment=MIMALLOC_PURGE_DELAY=0
+Environment=MASTRA_TELEMETRY_DISABLED=1
+Environment=NODE_ENV=production
+# Nest shows every host core; without these the runtime starts a thread per core.
+Environment=TOKIO_WORKER_THREADS=2
+Environment=UV_THREADPOOL_SIZE=2
+Environment=BUN_JSC_numberOfGCMarkers=2
 StateDirectory=breezy
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/breezy
-ExecStart=/opt/breezy/breezy
+ExecStart=/opt/breezy/mastra/bun --smol /opt/breezy/mastra/breezy.js
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
 UMask=0077
-MemoryMax=160M
-TasksMax=48
+# Slows Breezy down before it can take memory Tandem needs.
+MemoryHigh=224M
+MemoryMax=256M
+TasksMax=128
 
 [Install]
 WantedBy=multi-user.target

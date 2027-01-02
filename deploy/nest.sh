@@ -1,46 +1,105 @@
 #!/usr/bin/env bash
-# Run from the repository root on Linux x86_64. Deploy only Breezy's files.
+# Run from the repository root on Linux x86_64. Puts this build live on Nest,
+# replacing the Rust bot or an earlier build. Touches only Breezy's files.
+#   NEST_SSH=user@host NEST_KEY=~/.ssh/key deploy/nest.sh          switch over
+#   NEST_SSH=user@host NEST_KEY=~/.ssh/key deploy/nest.sh rollback  back to Rust
 set -euo pipefail
 : "${NEST_SSH:?Set NEST_SSH to your Nest login}"
 : "${NEST_KEY:?Set NEST_KEY to the SSH identity file}"
 ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -i "$NEST_KEY")
-cargo build --release --locked
+
+if [ "${1:-}" = rollback ]; then
+    ssh "${ssh_opts[@]}" "$NEST_SSH" '
+        set -eu
+        test -f /etc/systemd/system/breezy.service.rust
+        cp /etc/systemd/system/breezy.service.rust /etc/systemd/system/breezy.service
+        systemctl daemon-reload
+        systemctl restart breezy.service
+        systemctl show breezy -p ActiveState -p MemoryCurrent'
+    exit 0
+fi
+
+bunx tsc --noEmit
+bun test
+bun run build
 umask 077
 bundle=$(mktemp -d)
 trap 'rm -rf "$bundle"' EXIT
-install -m755 target/release/breezy "$(command -v instabox)" "$bundle/"
-install -m644 deploy/breezy.service "$bundle/"
-grep -E '^(SLACK_BOT_TOKEN|SLACK_SIGNING_SECRET|SLACK_TEAM_ID|SLACK_OWNER_ID|SLACK_OWNER_SEARCH_TOKEN|CHANNEL_ID|AI_CHANNEL_ID|OPENAI_API_KEY|OPENAI_MODEL|GITHUB_TOKEN|GITHUB_REPOS|INSTABOX_API_KEY|INSTABOX_MACHINE_ID|BREEZY_PUBLIC_PROFILE|BREEZY_TEST_COMMAND|AGENTMAIL_API_KEY|AGENTMAIL_INBOX|GITHUB_APP_SLUG|GITHUB_APP_CLIENT_ID|GITHUB_APP_CLIENT_SECRET|CREDENTIALS_KEY)=' .env > "$bundle/breezy.env"
-tar -C "$bundle" -cf - breezy instabox breezy.service breezy.env | ssh "${ssh_opts[@]}" "$NEST_SSH" '
+install -m755 "$(command -v bun)" "$bundle/"
+install -m644 dist/breezy.js deploy/breezy.service "$bundle/"
+cp -R assets/gorkie-skills "$bundle/"
+bun scripts/runtime-deps.ts "$bundle"
+
+tar -C "$bundle" -cf - . | ssh "${ssh_opts[@]}" "$NEST_SSH" '
     set -eu
-    umask 077
+    umask 022
     work=$(mktemp -d)
     trap '\''rm -rf "$work"'\'' EXIT
     tar -xf - -C "$work"
-    "$work/breezy" --check-runtime
-    if ! getent passwd breezy >/dev/null; then
-        useradd --system --user-group --home-dir /var/lib/breezy --shell /usr/sbin/nologin breezy
-    fi
+    chmod -R a+rX "$work"
+    # Prove the bundle and native parts load here before anything is touched.
+    "$work/bun" --smol "$work/breezy.js" --check-runtime
+
     install -d -m755 /opt/breezy
-    for bin in breezy instabox; do
-        install -m755 "$work/$bin" "/opt/breezy/$bin.next"
-        mv "/opt/breezy/$bin.next" "/opt/breezy/$bin"
-    done
-    # Keep host-only integration secrets and the encryption key across binary upgrades.
-    if [ -f /etc/breezy.env ]; then
-        for k in SLACK_OWNER_SEARCH_TOKEN CREDENTIALS_KEY GITHUB_APP_SLUG GITHUB_APP_CLIENT_ID GITHUB_APP_CLIENT_SECRET AGENTMAIL_API_KEY AGENTMAIL_INBOX; do
-            if grep -q "^${k}=." /etc/breezy.env && ! grep -q "^${k}=." "$work/breezy.env"; then
-                sed -i "/^${k}=/d" "$work/breezy.env"
-                grep "^${k}=" /etc/breezy.env >> "$work/breezy.env"
-            fi
-        done
+    rm -rf /opt/breezy/mastra.next
+    install -d -m755 /opt/breezy/mastra.next
+    cp -a "$work/bun" "$work/breezy.js" "$work/gorkie-skills" "$work/node_modules" /opt/breezy/mastra.next/
+    # The instabox CLI already in /opt/breezy is kept and used.
+
+    # Start it once under the same limits as the service, still touching nothing live.
+    unit=/etc/systemd/system/breezy.service
+    limits=""
+    for p in MemoryMax TasksMax; do limits="$limits -p $p=$(sed -n "s/^$p=//p" "$work/breezy.service")"; done
+    settings=$(sed -n "s/^Environment=\([A-Za-z0-9_]*=[^ ]*\)$/-E \1/p" "$work/breezy.service")
+    systemd-run --quiet --wait --pipe -p User=breezy $limits $settings /opt/breezy/mastra.next/bun --smol /opt/breezy/mastra.next/breezy.js --check-runtime
+    # Keep the Rust unit once, so rollback always returns to it.
+    [ -f "$unit.rust" ] || cp "$unit" "$unit.rust"
+    cp "$unit" "$work/unit.before"
+
+    old=$(sed -n "s/^BREEZY_DB=//p" /etc/breezy.env | tr -d "\"'\''")
+    old=${old:-/var/lib/breezy/.breezy/state.db}
+    case "$old" in /*) ;; *) old=/var/lib/breezy/$old ;; esac
+
+    new=/var/lib/breezy/breezy.db
+    had_new=0; [ -f "$new" ] && had_new=1
+    swapped=0
+    back() {
+        echo "switch failed, restoring the previous service" >&2
+        systemctl stop breezy.service || true
+        # Drop what this attempt imported, so the next one reads fresh data.
+        [ "$had_new" = 1 ] || rm -f "$new" "$new-wal" "$new-shm"
+        cp "$work/unit.before" "$unit"
+        # Put the previous version back too, or the old unit would run the new code.
+        if [ "$swapped" = 1 ] && [ -d /opt/breezy/mastra.prev ]; then rm -rf /opt/breezy/mastra; mv /opt/breezy/mastra.prev /opt/breezy/mastra; fi
+        systemctl daemon-reload
+        systemctl restart breezy.service
+        exit 1
+    }
+    # Rehearse the data import on a copy first. Only counts are printed.
+    if [ -f "$old" ]; then
+        cp "$old" "$work/rehearsal.db"
+        STATE_DIRECTORY="$work/rehearsal" "$work/bun" --smol "$work/breezy.js" --import-rust "$work/rehearsal.db"
     fi
-    install -m600 "$work/breezy.env" /etc/breezy.env
-    install -m644 "$work/breezy.service" /etc/systemd/system/breezy.service
+
+    systemctl stop breezy.service
+    backup=/var/lib/breezy-backup-$(date +%Y%m%d-%H%M%S)
+    cp -a /var/lib/breezy "$backup" || back
+    rm -rf /opt/breezy/mastra.prev
+    if [ -d /opt/breezy/mastra ]; then mv /opt/breezy/mastra /opt/breezy/mastra.prev; fi
+    mv /opt/breezy/mastra.next /opt/breezy/mastra
+    swapped=1
+    # First switch only: carry consent, notes, bans and schedules across.
+    if [ -f "$old" ] && [ "$had_new" = 0 ]; then
+        runuser -u breezy -- env STATE_DIRECTORY=/var/lib/breezy /opt/breezy/mastra/bun --smol /opt/breezy/mastra/breezy.js --import-rust "$old" || back
+    fi
+    install -m644 "$work/breezy.service" "$unit"
     systemctl daemon-reload
     systemctl enable breezy.service
-    systemctl restart breezy.service
-    curl -fsS --retry-connrefused --retry 6 --retry-delay 2 --max-time 5 http://127.0.0.1:8083/healthz
+    systemctl restart breezy.service || back
+    curl -fsS --retry-connrefused --retry 10 --retry-delay 2 --max-time 5 http://127.0.0.1:8083/healthz || back
     echo
+    sleep 8
+    systemctl is-active --quiet breezy.service || back
+    echo "data backup: $backup"
     systemctl show breezy -p ActiveState -p MemoryCurrent -p NRestarts
 '
