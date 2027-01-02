@@ -3,6 +3,7 @@ import type { Def } from "../tools/common";
 import { looksSecret } from "../memory/facts";
 
 const select: Record<string, RegExp> = {
+  project_roster: /reviewers?|organi[sz]ers?|maintainers?|mentors?|leads?|team|roster|staff/i,
   member_activity: /<@|activity|background|check|profile/i,
   list_channels: /channels|which channel|find.*channel/i,
   pins_and_bookmarks: /pin|bookmark/i,
@@ -40,6 +41,7 @@ const redact = skillResultRedactor({
     "read_channel",
     "read_thread",
     "search_slack",
+    "project_roster",
     "private_search",
     "member_email",
     "email",

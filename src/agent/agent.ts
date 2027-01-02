@@ -3,6 +3,7 @@
 import {beforeObservation, compactPrompt, relevant} from "./efficiency";
 import {behavior,matchesRoute} from "../core/adaptive";
 import { noopLogger } from "@mastra/core/logger";
+import { wantsRoster } from "../tools/roster";
 import { guideFor } from "../tools/library";
 import { skills } from "../tools/skills";
 import { Agent } from "@mastra/core/agent";
@@ -120,7 +121,8 @@ export async function runAgent(app: App, turn: Turn, opts: RunOptions): Promise<
   const pointer = /^(?:\^+|↑+|this|that|this one|that one)[.!? ]*$/i.test(turn.text.trim());
   const intent = pointer ? opts.text.split("</earlier_in_thread>").at(-1)! : turn.text;
   turn.groups = hintGroups(intent, [...turn.groups]);
-  const candidate = guideFor(intent);
+  const roster = wantsRoster(intent) && defs.some(d => d.name === "project_roster");
+  const candidate = roster ? undefined : guideFor(intent);
   const guide = candidate && !learned.some(s => s.name === candidate.name) ? candidate : undefined;
   if (guide) {
     if (guide.name === "ysws") turn.groups.add("ysws");
@@ -158,6 +160,7 @@ export async function runAgent(app: App, turn: Turn, opts: RunOptions): Promise<
   const memories = (await recall(app, turn, intent, behavior.recallLimit)).map(factLine);
   // Judged on what they typed, not the thread history around it.
   const pick = effort(app, intent);
+  if (roster) pick.maxTokens = Math.max(pick.maxTokens, 1500);
   const deadline=Date.now()+((opts.maxSteps??8)>8?540000:250000);
   let escalated=false;
 
@@ -165,12 +168,15 @@ export async function runAgent(app: App, turn: Turn, opts: RunOptions): Promise<
     id: "breezy",
     name: "Breezy",
     instructions: instructions(app, turn, { memories, where: opts.where, skills: relevantSkills.map((s) => `- ${s.name}: ${s.about}`) })
+      + (roster ? "\nUse only the roster lookup. Lead with who you found. Use short natural bullets, linking names to evidence without pinging. Distinguish group or list entries from dated self-reports and profile titles. Put contactsOnly under a separate heading. Flag conflicts or missing sources in one line. Never imply the list is exhaustive." : "")
       + (guide && !intent.startsWith('Follow this skill "') ? `\nSkill ${guide.name}. ${guide.body}` : ""),
     model: openai(app)(pick.model),
     memory: getMemory(app),
     tools,
     inputProcessors: [{ id: "deferred-tools", processLLMRequest: ({prompt})=>({prompt:compactPrompt(prompt)}), processInputStep: ({ steps }) => {
       if(steps.length && (steps.length >= (opts.maxSteps??8)-1 || Date.now()>deadline)) return {activeTools:[],toolChoice:"none" as const};
+      if (roster && !steps.length) return { activeTools: ["project_roster"], toolChoice: { type: "tool" as const, toolName: "project_roster" } };
+      if (roster && steps.some(s => s.toolResults?.some(r => r.toolName === "project_roster"))) return { activeTools: [], toolChoice: "none" as const };
       const failed = steps.length>=2 && steps.slice(-2).every(s=>s.toolResults?.some(r=>{
         const v:any=r.output;
         return v?.error || v?.value?.error || v?.type==="error-text" || v?.type==="error-json";

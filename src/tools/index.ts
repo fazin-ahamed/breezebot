@@ -21,12 +21,13 @@ import { scheduleTools } from "./schedule";
 import { openPr, selfTools } from "./self";
 import { auditTools } from "./audit";
 import { skillTools } from "./skills";
+import { projectRoster } from "./roster";
 import { slackTools } from "./slack";
 import { workerTools } from "./worker";
 import { webTools } from "./web";
 
 export const ALL_TOOLS: Def[] = [
-  ...calculators,codeMode,...slackTools, ...workerTools, ...webTools, ...memoryTools, ...mediaTools, ...githubTools, ...sandboxTools,
+  ...calculators,codeMode,...slackTools, projectRoster, ...workerTools, ...webTools, ...memoryTools, ...mediaTools, ...githubTools, ...sandboxTools,
   ...selfTools, ...messagingTools, ...scheduleTools, ...emailTools, ...controlTools, ...skillTools, ...auditTools, ...canvasTools, ...researchTools, ...mcpTools,
 ];
 

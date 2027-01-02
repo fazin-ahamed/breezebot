@@ -105,7 +105,10 @@ export async function readSlackFile(app: App, file: any, maxChars = 12_000): Pro
     if (canvas || file.mode === "snippet" || TEXT_MIME.test(mime) || TEXT_TYPE.test(ext)) {
       if (size > MB) return { kind: "none", why: "the text file is over 1 MB" };
       let body = new TextDecoder().decode(await get(MB));
-      if (canvas) body = body.replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " ");
+      if (canvas) body = decodeXml(body
+        .replace(/<a\b[^>]*href="https:\/\/[\w.-]+\.slack\.com\/(?:team|user_profile)\/([UW][A-Z0-9]+)"[^>]*>[^<]*<\/a>/gi, "&lt;@$1&gt;")
+        .replace(/<\/(?:p|li|div|tr)>|<br\s*\/?>/gi, "\n")
+        .replace(/<(?!@[UW][A-Z0-9]+>)[^>]+>/g, " ").replace(/[ \t]+/g, " "));
       return text(body);
     }
     return { kind: "none", why: `i can't open ${ext || mime || "that"} files` };

@@ -37,7 +37,7 @@ export async function line(ctx: Ctx, channel: string, m: any) {
   };
 }
 
-async function publicChannels(ctx: Ctx): Promise<{ id: string; name: string; topic: string }[]> {
+export async function publicChannels(ctx: Ctx): Promise<{ id: string; name: string; topic: string }[]> {
   const cached = ctx.app.store.get<any[]>("channels:joined");
   if (cached) return cached;
   const { items } = await ctx.app.slack.paginate<any>("users.conversations", { types: "public_channel", exclude_archived: true, limit: 200 }, "channels", 3);

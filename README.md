@@ -9,6 +9,7 @@ Breezy rebuilt in TypeScript on Bun with [Mastra](https://mastra.ai). It replace
 - Memory: Mastra observational memory per thread, plus long-term facts with recall, correction and forgetting. Personal notes stay in DMs, channel notes in their channel.
 - Reads what people attach: images, PDFs, Word, Excel and PowerPoint, code and text, canvases, voice and video transcripts, emails, forwarded messages and link previews.
 - Slack: search, channel and thread reading, member activity, pins, bookmarks, reactions, emoji, canvases (including editing one section), posting with your click, reminders, recurring posts, quiet hours.
+- Ask “compile a list of Phantom reviewers” or “who are the mentors for #forge?”. Breezy checks visible workspace groups, profiles, public posts and accessible channel lists. It separates self-reports from team contacts and links to the evidence. Public search uses the Slack event token or, for the owner's own requests, their verified search token. Without search it checks joined public channels and workspace groups.
 - Audits: "audit me" in a DM goes through your Slack and writes a report; channels and members work too.
 - Shortcuts: `!help` or `/breezy help` lists them. Reply ratings, reply style in the Home tab.
 - Ask naturally or use `!skills` and `!skill taste`. Eleven built-in skills load on demand. Owner-taught steps (`!teach` or the dashboard) take precedence. See [trial results and feature gaps](TRIAL.md).
