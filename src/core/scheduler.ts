@@ -1,5 +1,6 @@
 // Reminders, recurring prompts, GitHub watches and background jobs. One loop,
 // one job at a time, every run read-only.
+import {improve} from "./improve";
 import {recoverJobs,underPressure} from "./work";
 import { syncShops } from "../tools/shops";
 import { pauseIdleVm } from "../tools/sandbox";
@@ -183,7 +184,10 @@ export function startScheduler(app: App) {
         const limit = setTimeout(() => controller.abort(new Error("ran out of time")), 10 * 60_000);
         await runJob(app, job, controller.signal).finally(() => { clearInterval(watch); clearTimeout(limit); });
       }
-      if (++ticks % 240 === 0) app.store.prune();
+      if (++ticks % 240 === 0) {
+        app.store.prune();
+        if(!job && !underPressure())void improve(app).catch(()=>console.warn("improvement check deferred"));
+      }
       if (ticks % 60 === 1) { app.store.run("INSERT INTO samples(at, rss) VALUES(?, ?)", now(), process.memoryUsage().rss); await warnBudget(app); }
     } catch (error) {
       console.error("scheduler:", (error as Error).message);

@@ -4,6 +4,7 @@ import { onConfirm } from "../core/confirm";
 import type { App } from "../core/turn";
 import { cut } from "../slack/text";
 import type { Def } from "./common";
+import {calculators} from "../core/adaptive";
 import {codeMode} from "./compute";
 import { controlTools } from "./control";
 import { emailTools, sendMail } from "./email";
@@ -25,7 +26,7 @@ import { workerTools } from "./worker";
 import { webTools } from "./web";
 
 export const ALL_TOOLS: Def[] = [
-  codeMode,...slackTools, ...workerTools, ...webTools, ...memoryTools, ...mediaTools, ...githubTools, ...sandboxTools,
+  ...calculators,codeMode,...slackTools, ...workerTools, ...webTools, ...memoryTools, ...mediaTools, ...githubTools, ...sandboxTools,
   ...selfTools, ...messagingTools, ...scheduleTools, ...emailTools, ...controlTools, ...skillTools, ...auditTools, ...canvasTools, ...researchTools, ...mcpTools,
 ];
 

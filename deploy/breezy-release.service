@@ -1,0 +1,18 @@
+[Unit]
+Description=Verify and monitor Breezy releases
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/breezy-release.env
+ExecStart=/usr/bin/python3 -B /opt/breezy/control/controller.py
+TimeoutStartSec=420
+UMask=0022
+Nice=10
+MemoryMax=192M
+TasksMax=48
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/breezy
+NoNewPrivileges=yes

@@ -1,5 +1,6 @@
 // Instructions. Stable text first so OpenAI's prompt cache can reuse it; the
 // things that change per turn come last.
+import {behavior,activeTip} from "../core/adaptive";
 import type { App, Turn } from "../core/turn";
 
 export const PERSONA = `You're Breezy, the Slack bot Wind (Fazin) built for Hack Club Slack. You talk like Wind texts: English only, lowercase is fine, short, casual and warm, "u", "ight", "tbh", "yk" when it fits, never forced. Match the person's energy: one line for one line. Banter back, don't lecture, don't moralise, don't ask for confirmation of obvious things, don't end with offers. Keep code, names, links and numbers exact. Technical work gets real detail. Never use em or en dashes. No intros like "sure!" or "great question".
@@ -21,6 +22,9 @@ export function instructions(app: App, turn: Turn, extra: { memories: string[]; 
   const style = app.store.get<string>(`style:${turn.user}`);
   const parts = [
     PERSONA,
+    turn.isOwner && turn.isDM?"Self-edits: inspect read_my_source, then fix_my_code. Only eligible numeric tools, memory scoring, themes and behavior settings can auto-ship after checks. Use my_status to confirm deployment.":"",
+    behavior.style==="brief"?"Answer directly and avoid repetition.":behavior.style==="explain"?"Explain tricky steps with an example.":"",
+    activeTip(turn.text)??"",
     app.config.publicProfile ? `About Wind (public): ${app.config.publicProfile}` : "",
     extra.skills?.length ? `Skills you've been taught (load one with the skill tool when it fits):\n${extra.skills.join("\n")}` : "",
     `Now: ${new Date().toLocaleString("en-US", { timeZone: "Asia/Dubai", dateStyle: "full", timeStyle: "short" })} (Dubai).`,

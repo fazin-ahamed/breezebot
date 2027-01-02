@@ -1,6 +1,7 @@
 // The Mastra agent: one per turn so tools and instructions close over the
 // signed requester. Memory is shared and persisted in libSQL.
 import {beforeObservation, compactPrompt, relevant} from "./efficiency";
+import {behavior,matchesRoute} from "../core/adaptive";
 import { noopLogger } from "@mastra/core/logger";
 import { guideFor } from "../tools/library";
 import { skills } from "../tools/skills";
@@ -56,7 +57,7 @@ const HINTS: [Group, RegExp][] = [
   ["web", /\b(search (the web|online)|google|look (it |this )?up|latest|newest|news|today'?s|price of|how much (is|does)|weather|who (is|won)|what'?s new in|release(d| date)?|score)\b/i],
   ["github", /github\.com|\b(repos?|pull request|prs?|issues?|commits?|branch|source|codebase)\b/i],
   ["sandbox", /\b(run|workspace|artifact|process|command|sandbox|vm|instabox|clone|the codebase|search the repo)\b/i],
-  ["self", /\b(your (own )?(code|source|repo)|ur (own )?(code|source|repo)|yourself|status|fix (a |your )?bug|memory usage|uptime)\b/i],
+  ["self", /\b(self[- ]?(?:edit|fix|modify|improve)|deploy yourself|your deployment|automatic improvements|your (own )?(code|source|repo)|ur (own )?(code|source|repo)|yourself|status|fix (a |your )?bug|memory usage|uptime)\b/i],
   ["messaging", /\b(dm|message|tell|send|post (in|as|to))\b/i],
   ["schedule", /\b(remind|reminder|every|schedule|watch|alert|notify|track|ping me|let me know|tomorrow|later|in \d+ ?(m|h|d|min|hour|day)s?)\b/i],
   ["memory", /\b(remember|forget|memory|memories|learning)\b/i],
@@ -115,7 +116,7 @@ const optionalCore: Record<string, RegExp> = {
 
 export async function runAgent(app: App, turn: Turn, opts: RunOptions): Promise<RunResult> {
   const defs = toolsFor(app, turn, opts.readOnly);
-  const learned = opts.readOnly?[]:skills(app);
+  const learned = opts.readOnly?[]:[...skills(app),...behavior.skills];
   const pointer = /^(?:\^+|↑+|this|that|this one|that one)[.!? ]*$/i.test(turn.text.trim());
   const intent = pointer ? opts.text.split("</earlier_in_thread>").at(-1)! : turn.text;
   turn.groups = hintGroups(intent, [...turn.groups]);
@@ -133,10 +134,10 @@ export async function runAgent(app: App, turn: Turn, opts: RunOptions): Promise<
   }
   const relevantSkills=learned.filter(s=>intent.toLowerCase().includes(s.name) || s.about.toLowerCase().split(/\W+/).some(w=>w.length>3 && intent.toLowerCase().includes(w))).slice(0,4);
   const requested = new Set<string>();
-  const initial = defs.filter(d => (guide?.name === "ysws" && ["search_slack","hackclub_info"].includes(d.name)) || (d.name==="read_thread" && !!turn.threadTs) || d.group === "core" && (
+  const initial = defs.filter(d => matchesRoute(d.name,intent) || (d.name.startsWith("calc_") ? intent.toLowerCase().includes(d.name.slice(5).replaceAll("_"," ")) : (guide?.name === "ysws" && ["search_slack","hackclub_info"].includes(d.name)) || (d.name==="read_thread" && !!turn.threadTs) || d.group === "core" && (
     !optionalCore[d.name] || optionalCore[d.name]!.test(intent) ||
     (d.name === "read_file" && turn.files.length) || (d.name === "skill" && relevantSkills.length)
-  ));
+  )));
   const ctx = { app, turn };
   const tools: Record<string, any> = Object.fromEntries(defs.map((d) => [d.name, toTool(d, ctx)]));
   const webAllowed=turn.isOwner||!app.store.get("feature:off:web");
@@ -154,7 +155,7 @@ export async function runAgent(app: App, turn: Turn, opts: RunOptions): Promise<
   tools.web_search = openai(app).tools.webSearch({ searchContextSize: "low" });
   const active = () => [...defs.filter((d) => initial.includes(d) || requested.has(d.group) || requested.has(d.name) || (turn.groups.has(d.group) && relevant(d,intent))).map((d) => d.name), "load_tools", ...(webAllowed && turn.groups.has("web") ? ["web_search"] : [])];
 
-  const memories = (await recall(app, turn, intent, 5)).map(factLine);
+  const memories = (await recall(app, turn, intent, behavior.recallLimit)).map(factLine);
   // Judged on what they typed, not the thread history around it.
   const pick = effort(app, intent);
   const deadline=Date.now()+((opts.maxSteps??8)>8?540000:250000);

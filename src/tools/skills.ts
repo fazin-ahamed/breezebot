@@ -1,5 +1,6 @@
 // Skills: named ways of doing things that the owner teaches Breezy. Only the
 // one-line "when" sits in the prompt; the steps load when they're needed.
+import {behavior} from "../core/adaptive";
 import { searchShops } from "./shops";
 import { specialist } from "./research";
 import { crossroads } from "./crossroads";
@@ -34,7 +35,7 @@ export function useSkill(app: App, name: string): Skill | null {
   const s = skill(app, name);
   if (s) app.store.run("UPDATE skills SET uses = uses + 1 WHERE name = ?", name);
   if (s) return s;
-  const g = guides.find(g => g.name === (name === "taste" ? "taste-skill" : name));
+  const g = behavior.skills.find(g=>g.name===name) ?? guides.find(g => g.name === (name === "taste" ? "taste-skill" : name));
   return g ? { name: g.name, about: g.about, body: g.body, by_user: "builtin", updated: 0, uses: 0 } : null;
 }
 

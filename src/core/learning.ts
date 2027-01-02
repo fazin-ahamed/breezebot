@@ -1,5 +1,6 @@
 import { DAY, now } from "../store";
 import type { App } from "./turn";
+import {behavior} from "./adaptive";
 import { skill } from "../tools/skills";
 
 // No prompts, names, results or arguments enter a proposed workflow. Only
@@ -46,6 +47,6 @@ export function suggestions(app: App) {
         "\nCite the evidence and flag uncertainty. Respect current access.";
       return { ...g, name, about, body, regression: g.bad >= 2 };
     })
-    .filter((g) => !app.store.get("dismiss:" + g.name) && (g.regression || !skill(app, g.name)))
+    .filter((g) => !app.store.get("dismiss:" + g.name) && (g.regression || (!skill(app, g.name)&& !behavior.skills.some(s=>s.name===g.name))))
     .slice(0, 10);
 }

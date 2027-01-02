@@ -34,7 +34,7 @@ Optional, in `/etc/breezy.env`: `LOGS_CHANNEL` (where moderation notices go), `O
 - Background jobs accept `pause job`, `resume job` and `steer job, use Rust instead`. Include the job ID for multiple jobs. Recent interrupted research can retry once. An uncertain Slack delivery stays interrupted for manual review.
 - In an owner DM, sandbox commands return a handle after six seconds. Ask for the status, stop the process or request an output file up to 640 KB. The single VM runs one managed command at a time for up to five minutes. The limit on daily command time is 30 minutes. A running command reserves its full limit until checked.
 - In a DM, ask to watch a grant price or program deadline. Watches compare public snapshots every 30 minutes for a week and send only changes.
-- The dashboard's Conversations view breaks down input, cached tokens, output, calls and searches. Skills shows read-only drafts from repeated workflows endorsed by the requester and flags recurring failures. Drafts need review. Delete a saved draft to remove it.
+- The dashboard's Conversations view breaks down input, cached tokens, output, calls and searches. Skills shows read-only drafts from repeated workflows endorsed by the requester and flags recurring failures. Eligible drafts can also enter the automatic release process. Delete a saved draft to remove it.
 
 ## Token and memory use
 
@@ -67,6 +67,16 @@ NEST_SSH=fazin@hackclub.app NEST_KEY=~/.ssh/id_ed25519_nest deploy/nest.sh
 The script checks the bundle on Nest before touching anything, backs up `/var/lib/breezy`, starts the new version on the same port and puts the old one back if the health check fails. `deploy/nest.sh rollback` goes back to the Rust bot; the old database is untouched.
 
 The Slack app settings do not need to change.
+
+## Automatic releases
+
+After an owner deploy from a clean, published main checkout, run `deploy/install-controller.sh` with the same Nest settings. The service reads the deployed revision from a root-owned detached checkout in `/opt/breezy/source`. It edits a disposable copy on Instabox and opens a branch only after type checks, tests, build, startup, and a credential-free replay pass. It checks the Git tree against the tested snapshot. Replay bytes are a prompt-size proxy. The checks gate request size, elapsed time and memory without spending model tokens.
+
+A separate systemd timer checks the proposed revision every 30 seconds. Only the two files under `src/auto/` qualify. The controller validates read-only tool combinations and routing, prewritten prompt guidance, bounded settings, dashboard colors and radius, numeric TypeScript scoring and calculator functions with examples. Other source changes require an owner merge and manual deploy. The service cannot update the controller, tests, credentials, permissions or spending limits through this path.
+
+The controller builds and tests the candidate under a separate account without network or production settings. It merges the pinned PR only when its parent still matches production. A mismatch after the merge prevents deployment. The service restarts with an atomically replaced bundle. A failed startup, restart, memory use over 220 MiB or at least three failing turns that make up at least 25% of traffic during the first 15 minutes reverts the running bundle and checkout. The GitHub merge stays in history. Fix or revert it on main, then perform an owner deploy and reinstall the controller to clear the hold.
+
+Settings lets you disable releases, automatic PRs or hourly learning. Learning uses aggregate outcomes to select a read-only skill or a lookup hint at most once per day. Raw Slack messages stay out of the generated patch. Check the dashboard or `journalctl -u breezy-release.service` for rollout results. To stop the controller on Nest, use `systemctl disable --now breezy-release.timer`. Check the active service before manual maintenance.
 
 ## Remaining differences
 

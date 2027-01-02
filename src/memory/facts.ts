@@ -3,6 +3,7 @@
 // their evidence. Mastra's observational memory covers each thread; this covers
 // what should carry across threads and restarts.
 import {consent} from "../core/people";
+import {recallScore} from "../auto/formulas";
 import { complete, cosine, embed } from "../agent/models";
 import { DAY, id, now } from "../store";
 import type { App, Turn } from "../core/turn";
@@ -76,7 +77,7 @@ export async function recall(app: App, turn: Turn, query: string, limit = 6): Pr
         const missing = all.filter((f) => !f.vector).slice(0, 24);
         const [q, ...fresh] = await embed(app, turn.user, [query.slice(0, 500), ...missing.map((f) => f.body)]);
         missing.forEach((f, i) => { f.vector = vec(fresh[i]!); app.store.run("UPDATE facts SET vector = ? WHERE id = ?", f.vector, f.id); });
-        const ranked = all.filter((f) => f.vector).map((f) => [cosine(q!, unvec(f.vector!)), f] as const)
+        const ranked = all.filter((f) => f.vector).map((f) => [recallScore(cosine(q!, unvec(f.vector!)),1/(1+(now()-f.updated)/DAY)), f] as const)
           .filter(([s]) => s > 0.35).sort((a, b) => b[0] - a[0]).slice(0, 3);
         for (const [, f] of ranked) if (!hits.some((h) => h.id === f.id)) hits.push(f);
       } catch { /* local matches are enough when embeddings are unavailable */ }

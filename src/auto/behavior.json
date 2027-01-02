@@ -1,0 +1,10 @@
+{
+  "recallLimit": 5,
+  "style": "casual",
+  "radius": 14,
+  "chart": "#2f6bd8",
+  "routes": {},
+  "tips": {},
+  "skills": [],
+  "examples": { "calc_grant_hours": [230, 30, 7.666666666666667] }
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Breezy release requests and watch active rollouts
+
+[Timer]
+OnBootSec=45
+OnUnitInactiveSec=30
+AccuracySec=2
+Unit=breezy-release.service
+
+[Install]
+WantedBy=timers.target

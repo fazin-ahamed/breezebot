@@ -20,6 +20,8 @@ if [ "${1:-}" = rollback ]; then
 fi
 
 bunx tsc --noEmit
+BUN_JSC_useJIT=false bun --no-env-file --smol scripts/quality.ts
+python3 -B -m unittest discover -s deploy -p "test_*.py"
 bun test
 bun run build
 umask 077
@@ -35,7 +37,7 @@ tar -C "$bundle" -cf - . | ssh "${ssh_opts[@]}" "$NEST_SSH" '
     umask 022
     work=$(mktemp -d)
     trap '\''rm -rf "$work"'\'' EXIT
-    tar -xf - -C "$work"
+    tar --no-same-owner -xf - -C "$work"
     chmod -R a+rX "$work"
     # Prove the bundle and native parts load here before anything is touched.
     "$work/bun" --smol "$work/breezy.js" --check-runtime

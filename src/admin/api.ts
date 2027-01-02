@@ -3,6 +3,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { BUFFER, FEATURE_DEFAULTS, IMAGE_BUDGET, LIMIT } from "../budget";
 import { ban, unban } from "../core/people";
+import {releaseState} from "../core/releases";
+import {behavior} from "../core/adaptive";
 import {suggestions} from "../core/learning";
 import { guides } from "../tools/library";
 import { deleteSkill, saveSkill, skills } from "../tools/skills";
@@ -42,7 +44,7 @@ let attempts: number[] = [];
 export async function handleAdmin(app: App, req: Request, url: URL): Promise<Response> {
   if (req.method === "GET") {
     if (url.pathname === "/admin" || url.pathname === "/admin/") return send(page as unknown as string, "text/html; charset=utf-8");
-    if (url.pathname === "/admin/app.css") return send(styles, "text/css; charset=utf-8");
+    if (url.pathname === "/admin/app.css") return send(styles+`\n:root{--radius:${behavior.radius}px;--wind:${behavior.chart}}`, "text/css; charset=utf-8");
     if (url.pathname === "/admin/fonts.css") return send(fonts, "text/css; charset=utf-8", 200, { "cache-control": "public, max-age=604800" });
     if (url.pathname === "/admin/app.js") return send(script, "text/javascript; charset=utf-8");
   }
@@ -123,6 +125,7 @@ export async function handleAdmin(app: App, req: Request, url: URL): Promise<Res
       return json({ ok: true });
     }
     case "GET controls": return json({
+      release:releaseState(), autoRelease:!app.store.get("release:off"), improve:!app.store.get("learning:release:off"),
       paused: !!app.store.get("paused"), autoFix: !app.store.get("auto_fix:off"),
       features: Object.entries(GROUPS).filter(([g]) => g !== "core").map(([id, about]) => ({ id, about, on: !app.store.get(`feature:off:${id}`), tools: ALL_TOOLS.filter((t) => t.group === id).map((t) => t.name) })),
       limits: ["total", "images", ...Object.keys(FEATURE_DEFAULTS).map((f) => `feature:${f}`)].map((scope) => ({ scope, limit: app.budget.limit(scope), spent: app.budget.spent(scope) })),
@@ -140,6 +143,10 @@ export async function handleAdmin(app: App, req: Request, url: URL): Promise<Res
       else if (Array.isArray(body.quiet) && body.quiet.length === 2 && body.quiet.every((h: any) => Number.isInteger(h) && h >= 0 && h < 24) && body.quiet[0] !== body.quiet[1]) app.store.put("quiet", body.quiet);
       if (typeof body.ban === "string" && /^[UW][A-Z0-9]+$/.test(body.ban) && body.ban !== app.config.ownerId) ban(app, app.config.ownerId, body.ban, String(body.length ?? "1d"));
       if (typeof body.unban === "string" && /^[UW][A-Z0-9]+$/.test(body.unban)) unban(app, app.config.ownerId, body.unban);
+      for(const [flag,key] of [["autoRelease","release:off"],["improve","learning:release:off"]] as const){
+        if(typeof body[flag]==="boolean"){if(body[flag])app.store.del(key);else {app.store.put(key,true);if(flag==="autoRelease")app.store.del("release:request")}
+        app.store.audit(owner,flag,body[flag]?"on":"off")}
+      }
       if (typeof body.autoFix === "boolean") { if (body.autoFix) app.store.del("auto_fix:off"); else app.store.put("auto_fix:off", true); }
       if (typeof body.feature === "string" && body.feature in GROUPS) { if (body.on) app.store.del(`feature:off:${body.feature}`); else app.store.put(`feature:off:${body.feature}`, true); }
       if (typeof body.scope === "string" && /^(total|images|feature:[a-z]+|user:[UW][A-Z0-9]+)$/.test(body.scope)) {
